@@ -1,5 +1,9 @@
 # Interfaz de investigación — entrega del 29 de noviembre de 2026
 
+## Paleta aprobada
+
+Fondo #F3F5F9, superficies #FFFFFF, navegación #192B3D, texto #243044, acciones #315CB5 y bordes #DCE2EC. Los colores principales se centralizan como variables en src/index.css. Este ajuste solo modifica presentación.
+
 ## Qué cambió
 
 Se reemplazó la cabecera editorial grande por un espacio de trabajo compacto con navegación lateral. La biblioteca permite filtrar identidades guardadas por nombre, cargo o jurisdicción, ignorando diferencias de acentos y mayúsculas, y separar registros con/sin informe. El filtro es local: no busca en internet ni consume Gemini.
