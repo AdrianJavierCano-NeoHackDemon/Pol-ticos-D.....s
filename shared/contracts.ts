@@ -1,0 +1,87 @@
+import { z } from 'zod';
+
+export const SECTION_IDS = ['profile', 'assets', 'legal', 'transparency', 'interests', 'funding', 'decisions'] as const;
+export const sectionIdSchema = z.enum(SECTION_IDS);
+export type SectionId = z.infer<typeof sectionIdSchema>;
+export const BASE_SECTIONS: SectionId[] = ['profile', 'assets', 'legal', 'transparency'];
+export const EXTRA_SECTIONS: SectionId[] = ['interests', 'funding', 'decisions'];
+export const SECTION_LABELS: Record<SectionId, string> = {
+  profile: 'Trayectoria pública', assets: 'Patrimonio y declaraciones',
+  legal: 'Situación judicial', transparency: 'Transparencia y rendición de cuentas',
+  interests: 'Vínculos y conflictos de interés', funding: 'Financiamiento electoral',
+  decisions: 'Decisiones y compromisos públicos',
+};
+export const PROMPT_VERSION = 'evidence-v1';
+export const identitySchema = z.object({
+  fullName: z.string().trim().min(3).max(120),
+  jurisdiction: z.string().trim().min(3).max(120),
+  discriminator: z.string().trim().min(5).max(240),
+}).strict();
+export type Identity = z.infer<typeof identitySchema>;
+export const normalize = (value: string) => value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+export const safeUrlSchema = z.string().max(2048).refine(value => {
+  try { const u = new URL(value); return ['http:', 'https:'].includes(u.protocol) && !u.username && !u.password; }
+  catch { return false; }
+}, 'URL pública HTTP/HTTPS inválida');
+export const sourceSchema = z.object({
+  title: z.string().trim().min(1).max(500),
+  url: safeUrlSchema,
+  publishedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+}).strict();
+export type Source = z.infer<typeof sourceSchema>;
+export const LEGAL_LABELS = {
+  public_record: 'Registro público', allegation: 'Denuncia o alegación',
+  investigation: 'Investigación judicial', judgment: 'Sentencia',
+  unverified: 'No verificado',
+} as const;
+export const findingSchema = z.object({
+  text: z.string().trim().min(1).max(4000),
+  status: z.enum(['public_record', 'allegation', 'investigation', 'judgment', 'unverified']),
+  sourceUrls: z.array(safeUrlSchema).max(20),
+  eventDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+}).strict();
+export const contentSchema = z.object({
+  identityConfirmed: z.boolean(),
+  summary: z.string().trim().min(1).max(8000),
+  evidence: z.enum(['supported', 'partial', 'insufficient']),
+  findings: z.array(findingSchema).max(30),
+  limitations: z.array(z.string().trim().min(1).max(1000)).min(1).max(20),
+  sources: z.array(sourceSchema).max(50),
+}).strict();
+export type Content = z.infer<typeof contentSchema>;
+export interface Grounding {
+  queries: string[];
+  sources: Source[];
+  supports: { text: string; startIndex: number | null; endIndex: number | null; sourceUrls: string[] }[];
+  searchSuggestionsHtml: string | null;
+}
+export interface ProviderResult { content: Content; grounding: Grounding; model: string }
+export interface Snapshot extends ProviderResult {
+  revision: string; updatedAt: string; expiresAt: string; promptVersion: string;
+}
+export interface QuestionEntry { question: string; versions: Snapshot[]; lastError?: AttemptError }
+export interface SafeDiagnostic {
+  category: string;
+  stage: 'preflight' | 'request' | 'response' | 'json' | 'schema' | 'grounding' | 'identity' | 'validation' | 'unknown';
+  status?: number; transport?: string; finishReason?: string; issueCount?: number;
+}
+export interface AttemptError { at: string; message: string; diagnostic?: SafeDiagnostic }
+export interface Person {
+  id: string; identity: Identity; createdAt: string; version: number;
+  sections: Partial<Record<SectionId, Snapshot[]>>;
+  questions: Record<string, QuestionEntry>;
+  lastErrors: Partial<Record<SectionId, AttemptError>>;
+}
+export type Freshness = 'missing' | 'fresh' | 'stale';
+export interface PersonView extends Person {
+  freshness: Record<SectionId, Freshness>;
+  questionFreshness: Record<string, Freshness>;
+}
+export interface PersonSummary { id: string; identity: Identity; updatedAt: string | null }
+export interface ResearchResult { person: PersonView; updated: SectionId[]; reused: SectionId[]; errors: { section: SectionId; message: string }[] }
+export const researchSchema = z.object({
+  sections: z.array(sectionIdSchema).min(1).max(7),
+  force: z.boolean().default(false),
+}).strict();
+export const questionSchema = z.object({ question: z.string().trim().min(3).max(1000), force: z.boolean().default(false) }).strict();

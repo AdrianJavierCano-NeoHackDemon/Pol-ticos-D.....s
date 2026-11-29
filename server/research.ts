@@ -1,0 +1,146 @@
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  SECTION_IDS, PROMPT_VERSION, normalize, type SectionId, type Identity, type Person,
+  type PersonView, type Snapshot, type ProviderResult, type Freshness, type ResearchResult,
+} from '../shared/contracts.js';
+import type { Store } from './storage.js';
+import { validateResult } from './evidence.js';
+import { diagnosticFrom } from './errors.js';
+
+export interface ProviderRequest {
+  identity: Identity; section?: SectionId; question?: string;
+  previous?: Snapshot; since: string | null;
+}
+export interface Provider { model: string; research(request: ProviderRequest): Promise<ProviderResult> }
+export const TTL_MS: Record<SectionId, number> = {
+  profile: 30 * 86400000, assets: 7 * 86400000, legal: 86400000,
+  transparency: 7 * 86400000, interests: 7 * 86400000, funding: 7 * 86400000, decisions: 7 * 86400000,
+};
+const QUESTION_TTL = 86400000;
+
+export class ResearchService {
+  private flights = new Map<string, Promise<void>>();
+  constructor(readonly store: Store, readonly provider: Provider, private now = () => Date.now(), private maxCallsPerHour = 60) {}
+  private freshness(snapshot?: Snapshot): Freshness {
+    if (!snapshot) return 'missing';
+    return snapshot.promptVersion === PROMPT_VERSION && snapshot.model === this.provider.model &&
+      Date.parse(snapshot.expiresAt) > this.now() ? 'fresh' : 'stale';
+  }
+  async view(id: string, owner = 'local'): Promise<PersonView> {
+    if (!await this.store.isSaved(id, owner)) throw Object.assign(new Error('Identidad no encontrada'), { status: 404 });
+    const p = await this.store.get(id, owner);
+    if (!p) throw Object.assign(new Error('Identidad no encontrada'), { status: 404 });
+    p.questions = Object.fromEntries(Object.entries(p.questions).filter(([key]) => key.startsWith(owner + ':')).map(([key, value]) => [key.slice(owner.length + 1), value]));
+    return { ...p,
+      freshness: Object.fromEntries(SECTION_IDS.map(s => [s, this.freshness(p.sections[s]?.at(-1))])) as PersonView['freshness'],
+      questionFreshness: Object.fromEntries(Object.entries(p.questions).map(([key, q]) => [key, this.freshness(q.versions.at(-1))])),
+    };
+  }
+  async create(identity: Identity, owner = 'local') { const p = await this.store.create(identity, new Date(this.now()).toISOString(), owner); return this.view(p.id, owner); }
+  async list(owner = 'local') {
+    return (await this.store.summaries(owner)).sort((a, b) => a.identity.fullName.localeCompare(b.identity.fullName));
+  }
+  private snapshot(result: ProviderResult, ttl: number): Snapshot {
+    const validated = validateResult(result);
+    return { ...validated, revision: randomUUID(), updatedAt: new Date(this.now()).toISOString(),
+      expiresAt: new Date(this.now() + ttl).toISOString(), promptVersion: PROMPT_VERSION };
+  }
+  private once(key: string, task: () => Promise<void>): Promise<void> {
+    const previous = this.flights.get(key);
+    if (previous) return previous;
+    const operation = Promise.resolve().then(task).finally(() => this.flights.delete(key));
+    this.flights.set(key, operation);
+    return operation;
+  }
+  async research(id: string, sections: SectionId[], force = false, owner = 'local'): Promise<ResearchResult> {
+    const initial = await this.view(id, owner);
+    const updated: SectionId[] = [], reused: SectionId[] = [], errors: ResearchResult['errors'] = [];
+    await Promise.all([...new Set(sections)].map(async section => {
+      try {
+        await this.once(id + ':' + section, () => this.store.withLock(id + ':' + section, async () => {
+          const current = await this.view(id, owner);
+          const changedWhileWaiting = current.sections[section]?.at(-1)?.revision !== initial.sections[section]?.at(-1)?.revision;
+          if ((!force || changedWhileWaiting) && current.freshness[section] === 'fresh') { reused.push(section); return; }
+          const previous = current.sections[section]?.at(-1);
+          try {
+            const result = await this.store.withProviderPermit(owner, this.maxCallsPerHour, () => this.provider.research({
+              identity: current.identity, section, previous, since: previous?.updatedAt ?? null,
+            }));
+            const snapshot = this.snapshot(result, TTL_MS[section]);
+            await this.store.update(id, p => {
+              (p.sections[section] ??= []).push(snapshot); delete p.lastErrors[section];
+            });
+          } catch (error) {
+            await this.store.update(id, p => { p.lastErrors[section] = {
+              at: new Date(this.now()).toISOString(), message: publicError(error), diagnostic: diagnosticFrom(error),
+            }; });
+            throw error;
+          }
+        }));
+        const after = await this.view(id, owner);
+        if (after.sections[section]?.at(-1)?.revision !== initial.sections[section]?.at(-1)?.revision) updated.push(section);
+        else if (!reused.includes(section)) reused.push(section);
+      } catch (error) { errors.push({ section, message: publicError(error) }); }
+    }));
+    return { person: await this.view(id, owner), updated, reused, errors };
+  }
+  async ask(id: string, question: string, force = false, owner = 'local') {
+    const initial = await this.view(id, owner);
+    const key = createHash('sha256').update(normalize(question)).digest('hex');
+    let reused = false;
+    await this.once(id + ':q:' + owner + ':' + key, () => this.store.withLock(id + ':q:' + owner + ':' + key, async () => {
+      const current = await this.view(id, owner);
+      const changedWhileWaiting = current.questions[key]?.versions.at(-1)?.revision !== initial.questions[key]?.versions.at(-1)?.revision;
+      if ((!force || changedWhileWaiting) && current.questionFreshness[key] === 'fresh') { reused = true; return; }
+      if (!current.questions[key] && Object.keys(current.questions).length >= 100)
+        throw Object.assign(new Error('Límite de 100 preguntas guardadas por identidad alcanzado'), { status: 400 });
+      const previous = current.questions[key]?.versions.at(-1);
+      try {
+        const result = await this.store.withProviderPermit(owner, this.maxCallsPerHour, () => this.provider.research({ identity: current.identity, question, previous, since: previous?.updatedAt ?? null }));
+        const snapshot = this.snapshot(result, QUESTION_TTL);
+        await this.store.update(id, p => {
+          const entry = p.questions[owner + ':' + key] ??= { question, versions: [] };
+          entry.versions.push(snapshot); delete entry.lastError;
+        }, owner);
+      } catch (error) {
+        await this.store.update(id, p => {
+          const entry = p.questions[owner + ':' + key] ??= { question, versions: [] };
+          entry.lastError = { at: new Date(this.now()).toISOString(), message: publicError(error), diagnostic: diagnosticFrom(error) };
+        }, owner);
+        throw error;
+      }
+    }));
+    return { person: await this.view(id, owner), questionKey: key, reused };
+  }
+  async idle() { await Promise.allSettled([...this.flights.values()]); }
+}
+export function publicError(error: unknown): string {
+  const code = (error as { code?: string })?.code;
+  const messages: Record<string, string> = {
+    GEMINI_NETWORK: 'No se pudo completar la conexión con Gemini. El diagnóstico conserva el código de transporte sin datos sensibles.',
+    GEMINI_SERVER: 'Gemini devolvió un error de servidor (HTTP 5xx). No se reintentó automáticamente.',
+    GEMINI_UNAVAILABLE: 'No se pudo completar la consulta a Gemini. La etapa quedó registrada; la causa específica no pudo clasificarse.',
+    GEMINI_RESPONSE_INCOMPLETE: 'Gemini no entregó una respuesta final completa: pudo quedar bloqueada o truncada. Se registró el motivo de finalización.',
+    GEMINI_RESPONSE_EMPTY: 'Gemini devolvió una respuesta vacía o fuera de los límites de tamaño permitidos.',
+    GEMINI_OUTPUT_JSON: 'Gemini respondió con texto que no es JSON válido. No se guardó como informe.',
+    GEMINI_OUTPUT_SCHEMA: 'La respuesta de Gemini no cumple la estructura requerida. No se guardó como informe.',
+    GEMINI_LOCAL_QUEUE: 'La cola local del proveedor está llena. No se envió esta consulta.',
+    GEMINI_LOCAL_BUDGET: 'Se alcanzó el límite local de consultas. No se envió esta consulta.',
+    EVIDENCE_IDENTITY: 'El proveedor no pudo confirmar la identidad seleccionada. Se conserva el informe anterior.',
+    EVIDENCE_REFERENCE: 'La respuesta cita referencias que no aparecen entre sus fuentes. No se guardó como informe válido.',
+    EVIDENCE_GROUNDING: 'Hay hallazgos sin respaldo en las fuentes devueltas por la búsqueda. No se guardó como informe válido.',
+    EVIDENCE_INSUFFICIENT: 'La respuesta declara respaldo sin aportar hallazgos verificables. No se guardó como informe válido.',
+    GEMINI_AUTH: 'Gemini rechazó la clave configurada. Revisá su vigencia sin compartirla en el chat.',
+    GEMINI_ACCESS: 'Gemini rechazó el acceso: la clave o el proyecto no tienen permisos para esta solicitud.',
+    GEMINI_MODEL: 'El modelo Gemini configurado no está disponible o no admite esta operación para esta cuenta.',
+    GEMINI_QUOTA: 'Gemini rechazó la solicitud por cuota, límite de consumo o disponibilidad del nivel de acceso.',
+    GEMINI_REQUEST: 'Gemini rechazó la configuración de la solicitud; hay que revisar la compatibilidad del modelo, búsqueda y salida JSON.',
+    GEMINI_TIMEOUT: 'La única consulta a Gemini agotó el tiempo de espera. No se reintentó.',
+    GEMINI_OUTPUT: 'Gemini respondió, pero la salida no pasó la validación estructurada. No se guardó como informe válido.',
+    LIVE_CHECK_BLOCKED: 'La prueba real está limitada a una sola consulta de trayectoria pública de Alfredo Cornejo. No se harán consultas adicionales.',
+  };
+  if (code && messages[code]) return messages[code];
+  if (code === 'MISSING_KEY') return 'Falta configurar GEMINI_API_KEY en el servidor. Los datos guardados siguen disponibles.';
+  if (error instanceof Error && error.message.includes('identidad seleccionada')) return 'No se pudo confirmar la identidad; se conservó el informe anterior.';
+  return 'No se pudo obtener y validar la actualización. Se conserva el último resultado válido; revisá configuración, modelo y cuota del proveedor.';
+}

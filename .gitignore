@@ -1,8 +1,12 @@
 node_modules/
-build/
 dist/
+dist-server/
 coverage/
-.DS_Store
+data/
 *.log
 .env*
 !.env.example
+playwright-report/
+test-results/
+.test-data/
+outputs/

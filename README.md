@@ -1,16 +1,110 @@
-# Tester Integridad Políticos
+# Monitor de Integridad Pública · Mendoza
 
-Aquí encontrarás todo los necesario para poder instalar locamente el proyecto.
+Aplicación de investigación de registros públicos con React, TypeScript, Express y Gemini con Google Search. Guarda identidades desambiguadas, informes por sección, fuentes y versiones. No asigna porcentajes de integridad ni certifica metodologías de organizaciones externas.
 
-Visualiza la app en : https://ai.studio/apps/7a371e21-124b-4b36-96c0-9b0d85db3d6f
+## Inicio local con PostgreSQL (destino principal)
 
-## Correr el programa localmente
+Requisitos: Node.js 22 o posterior y PostgreSQL 17 (o Docker Compose). No se necesita una clave Gemini para leer datos ya guardados; sí para investigar o actualizar.
 
-**Prerequisitos:**  Node.js
+1. Ejecutar `npm ci`.
+2. Copiar `.env.example` a `.env` (ignorado por Git).
+3. Definir una contraseña local en `POSTGRES_PASSWORD` y la misma, codificada como URL cuando corresponda, en `DATABASE_URL`. No dejar `REEMPLAZAR`.
+4. Iniciar la base: `docker compose up -d db`. Alternativamente, crear una base propia en PostgreSQL y configurar su URL.
+5. Configurar `GEMINI_API_KEY` únicamente en `.env.local` o en el entorno del servidor. Nunca usar variables `VITE_` para secretos.
+6. Ejecutar `npm run dev`; abrir [http://127.0.0.1:3000](http://127.0.0.1:3000).
 
+El servidor aplica las migraciones idempotentes de `migrations/` bajo un bloqueo transaccional. La UI usa /api mediante el proxy de Vite; el navegador nunca importa el SDK de Gemini.
 
-1. Instala las dependencias:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Corre la app:
-   `npm run dev`
+Para probar la interfaz sin PostgreSQL puede usarse `STORE_DRIVER=file` en `.env.local`. Es un almacén de desarrollo de un solo proceso, con escritura atómica y bloqueo; no es el destino de producción y no migra automáticamente sus datos a PostgreSQL.
+
+Producción local: `npm run build` y `npm start`, con PostgreSQL. La aplicación se sirve en [http://127.0.0.1:3001](http://127.0.0.1:3001). No se publicó ni se configuró infraestructura cloud.
+
+## Identidad y privacidad
+
+La clave de caché es SHA-256 de nombre, jurisdicción y cargo/período u otro dato desambiguador, normalizados en acentos, mayúsculas y espacios. No se fusionan identidades por similitud. Cambiar los datos distintivos crea otra identidad; es preferible confirmar datos antes de registrar. El proveedor debe confirmar la identidad; una respuesta ambigua no reemplaza el informe previo.
+
+Los informes de registros públicos son caché compartida entre visitantes que registran la misma identidad. Cada visitante tiene una cookie de sesión aleatoria HttpOnly y SameSite=Strict, con 90 días de duración. La base solo conserva su hash. Las búsquedas guardadas y preguntas se consultan por propietario de sesión; el texto de una pregunta no se devuelve a otras sesiones ni se usa en un informe público. Una pregunta incluye su propia respuesta previa como contexto, nunca preguntas de terceros.
+
+Las sesiones anónimas no son cuentas con login, recuperación o sincronización entre dispositivos. Borrar la cookie pierde el acceso a ese historial privado; no se debe ingresar información sensible. No se han implementado OIDC, administración de cuentas, borrado autoservicio ni retención automática del historial: son trabajo pendiente antes de una publicación pública operativa.
+
+Investigar envía a Google la identidad, la sección solicitada y la versión anterior de esa sección. Una consulta guardada vigente no envía datos a Google. Las claves, URL de base y cookies no se envían al modelo ni se registran en los errores públicos.
+
+## Caché y actualizaciones verificables
+
+| Entrada | Vigencia |
+|---|---|
+| Trayectoria | 30 días |
+| Situación judicial | 1 día |
+| Patrimonio, transparencia, vínculos, financiamiento y decisiones | 7 días |
+| Respuesta a una pregunta de esa sesión | 1 día |
+
+- Abrir una identidad o filtrar el historial lee solamente PostgreSQL.
+- “Investigar / actualizar vencidas” cubre las cuatro secciones básicas y las adicionales ya solicitadas. Solo consulta entradas faltantes, vencidas o con versión de prompt/modelo distinta.
+- “Ampliar investigación” solicita vínculos, financiamiento y decisiones, reutilizando lo vigente.
+- “Reconsultar sección ahora” fuerza exclusivamente esa sección. Actualizar una pregunta afecta únicamente esa respuesta privada.
+- La clave de deduplicación es identidad+sección; para preguntas incluye propietario+pregunta normalizada. Solicitudes idénticas en paralelo comparten trabajo dentro del proceso y mediante advisory locks de PostgreSQL entre instancias.
+- Cada actualización recibe la versión previa y su fecha como contexto. Se guarda una nueva instantánea completa de la sección. No hay un feed documental, ETags ni revalidación HTTP por URL: Gemini puede volver a buscar toda la sección. No se promete actualización exclusivamente por documentos nuevos.
+- Los snapshots anteriores son inmutables. Los errores se guardan aparte y no borran el último resultado válido. No hay actualizaciones periódicas ni recálculos de otras personas.
+- Cambiar `PROMPT_VERSION` o `GEMINI_MODEL` invalida vigencia, sin borrar historia. Las URLs se deduplican quitando fragmentos y parámetros de seguimiento conocidos, manteniendo otros parámetros significativos.
+
+## Evidencia, fuentes y límites
+
+El servidor exige JSON validado con Zod. Denuncia/alegación, investigación judicial, sentencia, registro público y no verificado son categorías distintas. No se aceptan puntajes arbitrarios ni hallazgos verificables sin referencias presentes en las fuentes de búsqueda. “Evidencia insuficiente” es un estado válido; no significa integridad ni culpabilidad.
+
+Se conservan fuentes, fechas declaradas, consultas y soportes devueltos por Google Search, además de sus sugerencias cuando existen. Las sugerencias se muestran en un iframe aislado sin scripts, con CSP; las referencias propuestas por el modelo que no constan en la búsqueda se señalan por separado. Conservar una referencia no demuestra que una fuente sea correcta ni que respalde la interpretación. Se requiere revisión humana para usos editoriales.
+
+El modelo sigue siendo configurable y el valor de ejemplo conserva el del prototipo. La compatibilidad de Google Search con salida estructurada y la disponibilidad del modelo dependen del servicio/cuenta. Una respuesta rechazada, truncada o inválida falla de forma cerrada; no se hace un segundo llamado automático que duplique costos.
+
+## Concurrencia y consumo
+
+PostgreSQL coordina entre instancias un máximo de 2 llamadas al proveedor simultáneas, con leases de 90 segundos; cada llamada tiene timeout de 60 segundos y un intento de SDK. El presupuesto predeterminado es 60 intentos por hora para toda la aplicación y 20 por sesión, configurable el global mediante `GEMINI_MAX_CALLS_PER_HOUR`. Los fallos cuentan como intentos. No se cuentan lecturas ni aciertos de caché.
+
+Hay un límite HTTP adicional de 30 escrituras por minuto por proceso, JSON de hasta 16 KB y entradas de longitud acotada. Es un freno local, no una defensa distribuida completa contra abuso. No exponer directamente el puerto de Node: conserva loopback; para publicación se necesita proxy HTTPS, `APP_ORIGIN` exacto y `COOKIE_SECURE=true`, límites perimetrales y revisión de autenticación/retención.
+
+Los pools de datos y coordinación están separados para evitar agotamiento circular al esperar locks. La base usa índices para secciones/versiones, sesiones y consumo. Este diseño habilita varias instancias; no se midió capacidad de usuarios ni se garantiza una cifra de concurrencia. La lectura de perfiles/historia y las cuotas deben medirse y ajustarse antes de escalar; no se incluye una cola durable de trabajos ni recuperación automática de una petición interrumpida.
+
+## Verificación
+
+- `npm run lint`: TypeScript en modo estricto.
+- `npm test`: API HTTP real, validación, identidad, respuestas fuera de orden, caché, fallos y pruebas con PostgreSQL 17 embebido real. Los datos y Gemini se simulan; no consume API.
+- `npm run build`: cliente de producción y servidor JavaScript compilado en `dist-server/`.
+- `npm run test:client-secret`: comprueba que el cliente compilado no contiene clave, SDK o endpoint directo de Gemini.
+- `npm run test:ui`: navegador real, backend y PostgreSQL real, con proveedor ficticio. Requiere Microsoft Edge instalado o `BROWSER_EXECUTABLE`. Ejecutar el build antes.
+- `npm run test:production`: inicia el servidor compilado con `node`, migra PostgreSQL real y verifica cliente/API y el error por clave ausente. No depende de tsx en producción.
+- `npm run check`: tipos, tests, build, comprobación de secretos y arranque de producción.
+
+PostgreSQL embebido es solo una dependencia de desarrollo para las pruebas. Sus binarios se descargan con npm; puede necesitar `autoRehydrateSymlinks` (ya configurado) o permisos del entorno. No instala servicios ni usuarios del sistema. Los clústeres aislados quedan en `.test-data/`, ignorado por Git. Las capturas se guardan en `outputs/` o en `UI_OUTPUT_DIR`.
+
+Las pruebas automáticas usan proveedores simulados y un servidor HTTP local; no consumen la API de Gemini ni certifican la precisión de informes reales. El estado de la verificación manual se documenta al final.
+
+## Dependencias y estado de entrega
+
+El servidor de producción inicia con JavaScript compilado y no depende de herramientas de desarrollo. Vite y sus plugins son dependencias de desarrollo. Se actualizaron paquetes dentro de sus rangos compatibles y se fijó una resolución `qs >=6.17.1` para las alertas heredadas de Express 4; los tests de API y navegador cubren la integración.
+
+La biblioteca consulta un resumen SQL sin cargar los textos de informes o preguntas de otros visitantes. Las escrituras insertan únicamente nuevas versiones; no reinsertan todo el historial. Los perfiles conservan acceso a la historia completa: antes de volúmenes grandes conviene paginar esa lectura y medirla con datos representativos. La presencia de PostgreSQL no equivale a una garantía de capacidad.
+
+## Continuar desde otro equipo, Antigravity o un entorno Cloud
+
+El repositorio contiene código, migraciones y pruebas. Las claves, bases, sesiones, informes de ejecución, capturas y dependencias locales no se sincronizan.
+
+```sh
+git clone https://github.com/AdrianJavierCano-NeoHackDemon/Pol-ticos-D.....s.git politicos
+cd politicos
+npm ci
+```
+
+Usar Node.js 22 o posterior y configurar PostgreSQL como se indica arriba. Crear un archivo local a partir de `.env.example` y suministrar los secretos fuera de Git. Después ejecutar `npm run dev`; para el servidor compilado, `npm run build` y `npm start`.
+
+Para una demostración sin Gemini: `npm run build` y `npm run demo:local`. Inicia PostgreSQL embebido en loopback, conserva datos ficticios en `data/demo/` y sirve la interfaz en [http://127.0.0.1:3011](http://127.0.0.1:3011). Requiere que esos puertos estén libres y permisos para ejecutar PostgreSQL. En Linux, el proceso PostgreSQL debe ejecutarse con un usuario sin privilegios de root. La prueba de navegador requiere un navegador Chromium compatible y permite configurar `BROWSER_EXECUTABLE` cuando no hay Microsoft Edge.
+
+`scripts/start-real.mjs` es un auxiliar para una verificación manual acotada, no el arranque general del producto. Requiere los archivos privados de configuración e identidad de esa sesión, que deliberadamente no están en Git, y conserva un bloqueo de un intento. Usar el arranque general con PostgreSQL y las variables de entorno para una instalación nueva; no eliminar bloqueos de una verificación anterior para repetir llamadas sin autorización.
+
+## Diagnóstico de la integración Gemini
+
+Se conservan categoría, etapa, estado HTTP y motivos de finalización permitidos, sin guardar mensajes crudos del SDK, claves, cabeceras ni prompts en el diagnóstico. Los errores de red, servidor, cuota, autenticación, respuesta incompleta, JSON, esquema e integridad de referencias tienen pruebas deterministas mediante el SDK real conectado a un servidor HTTP local.
+
+En el SDK bloqueado por este lockfile, configurar `retryOptions.attempts=1` activa una ruta que elimina el estado HTTP de los errores. El adaptador evita esa capa; las pruebas de regresión verifican tanto la pérdida anterior como que el transporte corregido conserva el estado y realiza un solo envío, incluso ante HTTP 429 y 503.
+
+El intento manual real anterior no produjo un informe válido y su causa exacta no pudo reconstruirse con los registros disponibles. Una lectura separada de metadatos del modelo respondió correctamente; eso no verifica generación, cuota, grounding ni citas. La corrección se verificó sin repetir la generación real. No hay un resultado factual real certificado por estas pruebas.
+
+Antes de compartir cambios se puede ejecutar `npm run check:secrets`, o `npm run check:secrets -- --staged` para revisar exclusivamente lo preparado para commit. Solo informa rutas sospechosas; no imprime valores encontrados.
