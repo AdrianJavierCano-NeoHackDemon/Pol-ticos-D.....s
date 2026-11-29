@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Shield, Search, RefreshCw, BookOpen, AlertCircle, Plus, Send } from 'lucide-react';
+import { Shield, Search, RefreshCw, BookOpen, AlertCircle, Plus, Send, Layers3, FileText, Download, MessageSquare } from 'lucide-react';
 import {
-  BASE_SECTIONS, EXTRA_SECTIONS, SECTION_IDS, SECTION_LABELS, LEGAL_LABELS,
+  BASE_SECTIONS, EXTRA_SECTIONS, SECTION_IDS, SECTION_LABELS, LEGAL_LABELS, normalize,
   type Identity, type PersonSummary, type PersonView, type Snapshot, type SectionId, type Freshness,
 } from '../shared/contracts';
 import { listPeople, createPerson, getPerson, researchPerson, askQuestion } from './services/geminiService';
 import { SelectionGuard } from './selection';
 
-const date = (value: string) => new Date(value).toLocaleString('es-AR');
+const date = (value: string) => new Date(value).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' });
 const freshnessLabel: Record<Freshness, string> = { fresh: 'Vigente', stale: 'Requiere actualización', missing: 'Sin consultar' };
 const evidenceLabel = { supported: 'Con respaldo documental', partial: 'Evidencia parcial', insufficient: 'Evidencia insuficiente' };
 
@@ -60,6 +60,11 @@ export default function App() {
   const [notice, setNotice] = useState('');
   const [question, setQuestion] = useState('');
   const [showMethod, setShowMethod] = useState(false);
+  const [view, setView] = useState<'library' | 'dossier'>('library');
+  const [reportTab, setReportTab] = useState<'report' | 'sources' | 'questions'>('report');
+  const [activeSection, setActiveSection] = useState<SectionId>('profile');
+  const [identityOpen, setIdentityOpen] = useState(false);
+  const [libraryStatus, setLibraryStatus] = useState<'all' | 'saved' | 'empty'>('all');
   const gate = useRef(new SelectionGuard());
   const listEpoch = useRef(0);
   const refreshList = async () => {
@@ -74,6 +79,7 @@ export default function App() {
     return () => { active = false; listEpoch.current++; };
   }, []);
   async function select(id: string) {
+    setView('dossier'); setReportTab('report'); setActiveSection('profile');
     gate.current.select(id); const token = gate.current.issue('load');
     setSelectedId(id); setPerson(null); setBusy(false); setActiveSections([]); setLoading(true); setError(''); setNotice(''); setQuestion('');
     try {
@@ -91,7 +97,7 @@ export default function App() {
       const p = await createPerson(identity);
       if (gate.current.current(token)) {
         gate.current.select(p.id); const loaded = gate.current.issue('load');
-        if (gate.current.accept(loaded, p)) { setSelectedId(p.id); setPerson(p); setNotice('Identidad guardada. Investigar consultará únicamente las secciones faltantes o vencidas.'); }
+        if (gate.current.accept(loaded, p)) { setIdentityOpen(false); setView('dossier'); setReportTab('report'); setActiveSection('profile'); setSelectedId(p.id); setPerson(p); setNotice('Identidad guardada. Investigar consultará únicamente las secciones faltantes o vencidas.'); }
       }
       await refreshList();
     } catch (e) { if (gate.current.current(token)) setError((e as Error).message); }
@@ -133,91 +139,100 @@ export default function App() {
     } finally { if (gate.current.current(token)) setBusy(false); }
   }
   const requested: SectionId[] = person ? SECTION_IDS.filter(s => BASE_SECTIONS.includes(s) || !!person.sections[s]?.length) : BASE_SECTIONS;
-  const visiblePeople = people.filter(p => [p.identity.fullName, p.identity.jurisdiction, p.identity.discriminator].join(' ').toLowerCase().includes(filter.toLowerCase()));
-  return <div>
-    <header><div className="brand"><Shield aria-hidden="true" /><span>Monitor de Integridad <b>Mendoza</b></span></div>
-      <button className="text-button" onClick={() => setShowMethod(v => !v)}><BookOpen size={17} /> Metodología y privacidad</button>
-    </header>
-    <main>
-      <section className="intro"><span className="eyebrow">REGISTROS PÚBLICOS · EVIDENCIA · HISTORIAL</span>
-        <h1>Información pública.<br /><em>Contexto para entenderla.</em></h1>
-        <p>Explorá trayectorias, documentos y decisiones con sus fuentes a la vista. Guardá una búsqueda y retomá la investigación desde donde quedó.</p>
-      </section>
-      {showMethod && <section className="card method">
-        <h2>Cómo se construye un informe</h2>
-        <p>La IA sintetiza búsquedas web por sección. Las fuentes y fechas permiten revisar el respaldo; su presencia no garantiza que una afirmación sea correcta. No se asignan porcentajes de integridad ni se certifica cumplimiento de OCDE, Banco Mundial o Transparency International.</p>
-        <p>Denuncia, investigación y sentencia son estados distintos. La falta de información se marca como evidencia insuficiente; nunca se interpreta como prueba de integridad o culpabilidad.</p>
-        <p>Vigencia: trayectoria 30 días; situación judicial y preguntas 1 día; otras secciones 7 días. Abrir un informe guardado no usa Gemini. “Investigar / actualizar vencidas” consulta solo secciones faltantes o vencidas. “Reconsultar sección” fuerza esa sección; la ampliación cubre tres secciones adicionales.</p>
-        <p>El proveedor puede volver a buscar toda una sección: no hay un seguimiento automático de documentos nuevos ni consultas periódicas. Las versiones anteriores se conservan. La identidad combina nombre, jurisdicción y cargo/período u otro dato distintivo; no se fusionan homónimos automáticamente.</p>
-        <p>Tu historial de búsquedas y preguntas se vincula a una sesión privada de este navegador. Los informes de registros públicos se comparten como caché entre visitantes. Investigar envía a Google la identidad seleccionada y, para actualizar, la versión anterior de esa sección; una pregunta envía su texto y su respuesta previa si existe. No ingreses datos personales privados. No se envían informes de otras personas. La sesión no es una cuenta con inicio de sesión: no se sincroniza entre dispositivos y se pierde al borrar la cookie. No ingreses información sensible.</p>
-      </section>}
-      {error && <div className="alert error" role="alert"><AlertCircle size={20} /><span>{error}</span></div>}
-      {notice && <div className="alert notice" role="status">{notice}</div>}
-      <div className="workspace">
-        <aside>
-          <section className="card"><h2><Search size={19} /> Búsquedas guardadas</h2>
-            <label htmlFor="saved-filter">Filtrar por nombre o cargo</label>
-            <input id="saved-filter" value={filter} onChange={e => setFilter(e.target.value)} placeholder="Buscar en el historial local" />
-            <div className="saved-list">{visiblePeople.map(p => <button key={p.id} className={'saved-person ' + (selectedId === p.id ? 'selected' : '')} onClick={() => void select(p.id)}>
-              <strong>{p.identity.fullName}</strong><span>{p.identity.discriminator}</span><small>{p.identity.jurisdiction}</small>
-              <small>{p.updatedAt ? 'Última consulta: ' + date(p.updatedAt) : 'Todavía sin informe'}</small>
-            </button>)}</div>
-            {!people.length && <p className="muted">Tu biblioteca empieza con una persona. Guardá su identidad para volver a consultar sin repetir la investigación.</p>}
-            {!!people.length && !visiblePeople.length && <p className="muted">No hay coincidencias guardadas.</p>}
-          </section>
-          <form className="card identity-form" onSubmit={create}><h2><Plus size={19} /> Identificar persona</h2>
-            <label htmlFor="name">Nombre completo</label>
-            <input id="name" required minLength={3} maxLength={120} value={identity.fullName} onChange={e => setIdentity({ ...identity, fullName: e.target.value })} />
-            <label htmlFor="jurisdiction">Jurisdicción</label>
-            <input id="jurisdiction" required minLength={3} maxLength={120} value={identity.jurisdiction} onChange={e => setIdentity({ ...identity, jurisdiction: e.target.value })} />
-            <label htmlFor="discriminator">Cargo y período u otro dato distintivo</label>
-            <input id="discriminator" required minLength={5} maxLength={240} value={identity.discriminator} onChange={e => setIdentity({ ...identity, discriminator: e.target.value })} placeholder="Ej.: gobernador, período 2023–2027" />
-            <p className="muted">Confirmá estos datos para evitar homónimos. Reutilizamos el registro cuando coinciden nombre, jurisdicción y dato distintivo.</p>
-            <button disabled={creating} type="submit">{creating ? 'Guardando…' : 'Guardar / abrir identidad'}</button>
-          </form>
-        </aside>
-        <div className="reports" aria-busy={loading || busy}>
-          {loading && <section className="card">Cargando datos guardados…</section>}
-          {!person && !loading && <section className="card empty"><Shield size={42} /><h2>Elegí una identidad para comenzar</h2>
-            <p>Abrí una búsqueda guardada o registrá una persona con datos que permitan distinguirla. Guardar una identidad no consulta fuentes externas.</p></section>}
+  const visiblePeople = people.filter(p => normalize([p.identity.fullName, p.identity.jurisdiction, p.identity.discriminator].join(' ')).includes(normalize(filter)) && (libraryStatus === 'all' || (libraryStatus === 'saved' ? !!p.updatedAt : !p.updatedAt)));
+  const availableSections = SECTION_IDS.filter(s => BASE_SECTIONS.includes(s) || person?.sections[s] || person?.lastErrors[s]);
+  const sources = new Map<string, { title: string; url: string; sections: string[]; grounded: boolean }>();
+  if (person) for (const section of SECTION_IDS) {
+    const snapshot = person.sections[section]?.at(-1);
+    if (snapshot) for (const source of snapshot.content.sources) {
+      const existing = sources.get(source.url);
+      if (existing) { existing.sections.push(SECTION_LABELS[section]); existing.grounded ||= snapshot.grounding.sources.some(item => item.url === source.url); }
+      else sources.set(source.url, { ...source, sections: [SECTION_LABELS[section]], grounded: snapshot.grounding.sources.some(item => item.url === source.url) });
+    }
+  }
+  const completedSections = person ? SECTION_IDS.filter(section => person.sections[section]?.length).length : 0;
+  function downloadReport() {
+    if (!person) return;
+    const lines = [`# ${person.identity.fullName}`, person.identity.discriminator, person.identity.jurisdiction, '', 'Síntesis asistida por IA. Revisar fuentes y distinguir denuncia, investigación y sentencia. No es una certificación de integridad.', ''];
+    for (const section of SECTION_IDS) {
+      const snapshot = person.sections[section]?.at(-1);
+      if (!snapshot) continue;
+      lines.push(`## ${SECTION_LABELS[section]}`, `Consultado: ${date(snapshot.updatedAt)}. ${evidenceLabel[snapshot.content.evidence]}.`, '', snapshot.content.summary, '');
+      for (const finding of snapshot.content.findings) lines.push(`- [${LEGAL_LABELS[finding.status]}] ${finding.text}`, ...finding.sourceUrls.map(url => `  Fuente: ${url}`));
+      lines.push('', 'Límites:', ...snapshot.content.limitations.map(item => `- ${item}`), '', 'Fuentes:', ...snapshot.content.sources.map(item => `- ${item.title}: ${item.url}`), '');
+    }
+    const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' }));
+    const link = document.createElement('a'); link.href = url; link.download = `informe-${normalize(person.identity.fullName).replace(/[^a-z0-9]+/g, '-').slice(0, 70)}.md`;
+    link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  const currentSection = availableSections.includes(activeSection) ? activeSection : 'profile';
+  const versions = person?.sections[currentSection] ?? [];
+  const latest = versions.at(-1);
+  return <div className="app-shell">
+    <aside className="app-rail">
+      <div className="brand"><span className="brand-mark"><Layers3 size={22} aria-hidden="true" /></span><div>Monitor de Integridad<small>MENDOZA · INVESTIGACIÓN</small></div></div>
+      <p className="rail-label">ESPACIO DE TRABAJO</p>
+      <nav aria-label="Navegación principal">
+        <button className={view === 'library' ? 'nav-item active' : 'nav-item'} onClick={() => setView('library')}><Search size={18} /> Investigaciones</button>
+        <button className={view === 'dossier' && reportTab === 'report' ? 'nav-item active' : 'nav-item'} disabled={!person} onClick={() => { setView('dossier'); setReportTab('report'); }}><FileText size={18} /> Expediente</button>
+        <button className={view === 'dossier' && reportTab === 'sources' ? 'nav-item active' : 'nav-item'} disabled={!person} onClick={() => { setView('dossier'); setReportTab('sources'); }}><BookOpen size={18} /> Fuentes documentales</button>
+      </nav>
+      <div className="recent-heading"><p className="rail-label">RECIENTES</p><span>{people.length}</span></div>
+      <div className="saved-list">{people.slice(0, 8).map(p => <button key={p.id} className={'saved-person ' + (selectedId === p.id ? 'selected' : '')} onClick={() => void select(p.id)}>
+        <span className="person-initial">{p.identity.fullName.slice(0, 1)}</span><span><strong>{p.identity.fullName}</strong><small>{p.identity.discriminator}</small></span>
+      </button>)}</div>
+      {!people.length && <p className="rail-empty">Las identidades que guardes aparecerán aquí.</p>}
+      <div className="rail-bottom"><Shield size={17} /><div>Sesión de este navegador<small>Historial privado · sin sincronización</small></div></div>
+    </aside>
+    <div className="main-shell">
+      <header className="topbar"><div>Espacio de trabajo <span>/</span> <strong>{view === 'library' ? 'Investigaciones' : 'Expediente'}</strong></div><button className="text-button" onClick={() => setShowMethod(v => !v)} aria-expanded={showMethod}><BookOpen size={16} /> Metodología y privacidad</button></header>
+      <main>
+        <div className="page-heading"><div><p className="eyebrow">REGISTROS PÚBLICOS</p><h1>{view === 'library' ? 'Investigaciones' : 'Expediente de investigación'}</h1><p>{view === 'library' ? 'Encontrá una identidad, retomá su expediente y revisá sus fuentes.' : 'Hechos, documentos y versiones, en un mismo lugar.'}</p></div><button onClick={() => { setIdentityOpen(value => !value); }} aria-expanded={identityOpen}><Plus size={17} /> Nueva investigación</button></div>
+        {showMethod && <section className="card method"><div className="section-title"><h2>Cómo se construye un informe</h2><button className="text-button" onClick={() => setShowMethod(false)}>Cerrar</button></div>
+          <p>La IA sintetiza búsquedas por sección. Las fuentes y fechas permiten revisar el respaldo; su presencia no garantiza exactitud. No se asignan porcentajes de integridad ni se certifica cumplimiento de metodologías externas.</p>
+          <p>Denuncia, investigación y sentencia son estados distintos. La evidencia insuficiente no demuestra integridad ni culpabilidad. Las versiones anteriores se conservan; los errores no reemplazan resultados válidos.</p>
+          <p>Guardar una identidad y abrir datos guardados no consulta Gemini. Investigar envía a Google la identidad y, al actualizar, la versión anterior de la sección. Una pregunta envía su texto y su respuesta previa. No ingreses información sensible.</p>
+          <p>El historial y las preguntas pertenecen a la sesión de este navegador; los informes de registros públicos se comparten como caché. La sesión no es una cuenta recuperable: no se sincroniza y se pierde al borrar la cookie.</p>
+          <p>Trayectoria: 30 días de vigencia. Situación judicial y preguntas: 1 día. Otras secciones: 7 días. No hay actualización periódica ni seguimiento automático de documentos nuevos; el proveedor puede volver a buscar toda una sección.</p>
+        </section>}
+        {error && <div className="alert error" role="alert"><AlertCircle size={19} /><span>{error}</span></div>}
+        {notice && <div className="alert notice" role="status">{notice}</div>}
+        {identityOpen && <form className="card identity-form" onSubmit={create}>
+          <div className="section-title"><div><h2>Nueva identidad</h2><p className="muted">Identificá a la persona antes de consultar fuentes. Este paso solo guarda el registro.</p></div><button type="button" className="text-button" onClick={() => setIdentityOpen(false)}>Cerrar formulario</button></div>
+          <div className="identity-fields"><div><label htmlFor="name">Nombre completo</label><input id="name" required minLength={3} maxLength={120} value={identity.fullName} onChange={e => setIdentity({ ...identity, fullName: e.target.value })} placeholder="Nombre y apellido" /></div>
+            <div><label htmlFor="jurisdiction">Jurisdicción</label><input id="jurisdiction" required minLength={3} maxLength={120} value={identity.jurisdiction} onChange={e => setIdentity({ ...identity, jurisdiction: e.target.value })} /></div>
+            <div><label htmlFor="discriminator">Cargo y período u otro dato distintivo</label><input id="discriminator" required minLength={5} maxLength={240} value={identity.discriminator} onChange={e => setIdentity({ ...identity, discriminator: e.target.value })} placeholder="Ej.: concejala, período 2023–2027" /></div></div>
+          <div className="form-footer"><span className="muted">La combinación de estos datos evita mezclar homónimos.</span><button disabled={creating} type="submit">{creating ? 'Guardando…' : 'Guardar / abrir identidad'}</button></div>
+        </form>}
+        {view === 'library' && <section className="card library">
+          <div className="library-heading"><h2>Biblioteca de investigaciones <span className="count-label">{people.length}</span></h2><span className="muted">Lectura local · sin consulta externa</span></div>
+          <div className="search-toolbar"><div className="search-field"><label htmlFor="saved-filter">Filtrar por nombre o cargo</label><div><Search size={18} aria-hidden="true" /><input id="saved-filter" value={filter} onChange={e => setFilter(e.target.value)} placeholder="Nombre, cargo o jurisdicción…" /></div></div>
+            <div><label htmlFor="library-status">Estado del expediente</label><select id="library-status" value={libraryStatus} onChange={e => setLibraryStatus(e.target.value as 'all' | 'saved' | 'empty')}><option value="all">Todos los registros</option><option value="saved">Con informe guardado</option><option value="empty">Sin informe</option></select></div></div>
+          {visiblePeople.length > 0 ? <div className="table-scroll"><table className="people-table"><thead><tr><th>Persona</th><th>Cargo / período</th><th>Última consulta</th><th><span className="sr-only">Acción</span></th></tr></thead><tbody>{visiblePeople.map(p => <tr key={p.id}><td><strong>{p.identity.fullName}</strong><small>{p.identity.jurisdiction}</small></td><td>{p.identity.discriminator}</td><td>{p.updatedAt ? date(p.updatedAt) : 'Sin informe'}</td><td><button className="secondary" aria-label={`Abrir expediente de ${p.identity.fullName}: ${p.identity.discriminator}`} onClick={() => void select(p.id)}>Abrir expediente</button></td></tr>)}</tbody></table></div> : <div className="empty"><Search size={28} /><h2>{people.length ? 'No hay coincidencias guardadas' : 'Elegí una identidad para comenzar'}</h2><p>{people.length ? 'Probá otro nombre, cargo, jurisdicción o estado. Este filtro no busca en internet.' : 'Registrá una identidad para abrir su expediente. La investigación de fuentes se inicia por separado.'}</p>{!people.length && <button className="secondary" onClick={() => setIdentityOpen(true)}>Registrar primera identidad</button>}</div>}
+          <div className="library-footer"><span>{visiblePeople.length} de {people.length} registros</span><span>El historial pertenece a esta sesión del navegador.</span></div>
+        </section>}
+        {view === 'dossier' && <div className="reports" aria-busy={loading || busy}>
+          {loading && <section className="card" role="status">Cargando el expediente guardado…</section>}
           {person && <>
-            <section className="card person-header">
-              <span className="eyebrow">IDENTIDAD SELECCIONADA</span><h2>{person.identity.fullName}</h2>
-              <p>{person.identity.discriminator}<br /><span className="muted">{person.identity.jurisdiction}</span></p>
-              <div className="actions"><button disabled={busy} onClick={() => void research(requested)}><RefreshCw size={17} /> Investigar / actualizar vencidas</button>
-                <button className="secondary" disabled={busy} onClick={() => void research(EXTRA_SECTIONS)}>Ampliar investigación</button></div>
-              {busy && <p role="status" className="muted">Consultando las secciones solicitadas. Podés abrir otra persona; no se mezclarán los resultados.</p>}
+            <section className="person-header card"><div className="person-heading"><div><span className="eyebrow">IDENTIDAD SELECCIONADA</span><h2>{person.identity.fullName}</h2><p>{person.identity.discriminator}<br /><span className="muted">{person.identity.jurisdiction}</span></p></div><button className="secondary" onClick={downloadReport} disabled={!completedSections}><Download size={16} /> Descargar informe</button></div>
+              <div className="record-summary"><span><strong>{completedSections}</strong> de {SECTION_IDS.length} secciones consultadas</span><span><strong>{sources.size}</strong> {sources.size === 1 ? 'fuente registrada' : 'fuentes registradas'}</span><span>Sin puntajes de integridad</span></div>
+              <div className="actions"><button disabled={busy} onClick={() => void research(requested)}><RefreshCw size={16} /> Investigar / actualizar vencidas</button><button className="secondary" disabled={busy} onClick={() => void research(EXTRA_SECTIONS)}>Ampliar investigación</button><span className="muted">Estas acciones consultan al proveedor configurado.</span></div>
+              {busy && <p role="status" className="muted">Consultando las secciones solicitadas. Podés abrir otra identidad sin mezclar resultados.</p>}
             </section>
-            {SECTION_IDS.filter(s => BASE_SECTIONS.includes(s) || person.sections[s] || person.lastErrors[s]).map(section => {
-              const versions = person.sections[section] ?? [], latest = versions.at(-1);
-              return <section className="card section" key={section}>
-                <div className="section-title"><h2>{SECTION_LABELS[section]}</h2><span className={'badge ' + person.freshness[section]}>{activeSections.includes(section) ? 'Actualizando…' : freshnessLabel[person.freshness[section]]}</span></div>
-                {person.lastErrors[section] && <p className="inline-error">Último intento ({date(person.lastErrors[section]!.at)}): {person.lastErrors[section]!.message}</p>}
-                {latest ? <Evidence snapshot={latest} /> : <p className="muted">Todavía no hay evidencia guardada para esta sección.</p>}
-                <History versions={versions} />
-                <button className="text-button" disabled={busy} onClick={() => void research([section], !!latest)}>
-                  <RefreshCw size={15} /> {latest ? 'Reconsultar sección ahora (usa Gemini)' : 'Investigar esta sección'}
-                </button>
-              </section>;
-            })}
-            <section className="card"><h2>Preguntas sobre fuentes oficiales</h2>
-              <form className="question-form" onSubmit={e => void ask(e)}>
-                <label htmlFor="question">Pregunta para {person.identity.fullName}</label>
-                <textarea id="question" required minLength={3} maxLength={1000} value={question} onChange={e => setQuestion(e.target.value)} placeholder="¿Qué información oficial respalda este dato?" />
-                <button disabled={busy || question.trim().length < 3}><Send size={16} /> Consultar / reutilizar respuesta</button>
-              </form>
-              {Object.entries(person.questions).map(([key, q]) => <article className="question-entry" key={key}><h3>{q.question}</h3>
-                <span className={'badge ' + person.questionFreshness[key]}>{freshnessLabel[person.questionFreshness[key]]}</span>
-                {q.lastError && <p className="inline-error">{q.lastError.message}</p>}
-                {q.versions.at(-1) && <Evidence snapshot={q.versions.at(-1)!} />}
-                <History versions={q.versions} />
-                <button className="text-button" disabled={busy} onClick={() => void ask(undefined, q.question, true)}>Actualizar esta respuesta (usa Gemini)</button>
-              </article>)}
-            </section>
+            <nav className="report-tabs" aria-label="Vistas del expediente"><button aria-pressed={reportTab === 'report'} onClick={() => setReportTab('report')}><FileText size={17} /> Informe</button><button aria-pressed={reportTab === 'sources'} onClick={() => setReportTab('sources')}><BookOpen size={17} /> Fuentes documentales <span>{sources.size}</span></button><button aria-pressed={reportTab === 'questions'} onClick={() => setReportTab('questions')}><MessageSquare size={17} /> Preguntas privadas</button></nav>
+            {reportTab === 'report' && <div className="dossier-grid"><nav className="section-index" aria-label="Secciones del informe"><p className="rail-label">CONTENIDO DEL INFORME</p>{availableSections.map(section => <button key={section} aria-pressed={currentSection === section} onClick={() => setActiveSection(section)}><span>{SECTION_LABELS[section]}</span><small>{activeSections.includes(section) ? 'Actualizando…' : freshnessLabel[person.freshness[section]]}</small></button>)}</nav>
+              <section className="card section"><div className="section-title"><h2>{SECTION_LABELS[currentSection]}</h2><span className={'badge ' + person.freshness[currentSection]}>{activeSections.includes(currentSection) ? 'Actualizando…' : freshnessLabel[person.freshness[currentSection]]}</span></div>
+                {person.lastErrors[currentSection] && <p className="inline-error">Último intento ({date(person.lastErrors[currentSection]!.at)}): {person.lastErrors[currentSection]!.message}</p>}
+                {latest ? <Evidence snapshot={latest} /> : <div className="section-empty"><FileText size={24} /><h3>Esta sección todavía no fue consultada</h3><p>Iniciá su investigación para reunir evidencia y fuentes. La ausencia de datos no demuestra integridad ni culpabilidad.</p></div>}
+                <History versions={versions} /><button className="text-button refresh-section" disabled={busy} onClick={() => void research([currentSection], !!latest)}><RefreshCw size={15} /> {latest ? 'Reconsultar sección ahora (usa Gemini)' : 'Investigar esta sección'}</button>
+              </section></div>}
+            {reportTab === 'sources' && <section className="card source-register"><div className="section-title"><div><h2>Registro de fuentes</h2><p className="muted">Referencias únicas de las últimas versiones; su presencia no certifica el respaldo de cada afirmación.</p></div></div>{sources.size ? <div className="table-scroll"><table><thead><tr><th>Documento</th><th>Secciones</th><th>Procedencia</th></tr></thead><tbody>{[...sources.values()].map(source => <tr key={source.url}><td><a href={source.url} target="_blank" rel="noopener noreferrer">{source.title}</a><small>{new URL(source.url).hostname}</small></td><td>{source.sections.join(' · ')}</td><td>{source.grounded ? 'Devuelta por búsqueda' : 'Propuesta por el modelo; verificar'}</td></tr>)}</tbody></table></div> : <p className="muted">Todavía no hay fuentes guardadas. Investigá una sección del expediente.</p>}</section>}
+            {reportTab === 'questions' && <section className="card"><div className="section-title"><div><h2>Preguntas sobre fuentes oficiales</h2><p className="muted">Son privadas para la sesión de este navegador y no se incluyen en la descarga del informe público.</p></div></div><form className="question-form" onSubmit={e => void ask(e)}><label htmlFor="question">Pregunta para {person.identity.fullName}</label><textarea id="question" required minLength={3} maxLength={1000} value={question} onChange={e => setQuestion(e.target.value)} placeholder="¿Qué documento oficial respalda este dato?" /><button disabled={busy || question.trim().length < 3}><Send size={16} /> Consultar / reutilizar respuesta</button></form>
+              {Object.entries(person.questions).map(([key, q]) => <article className="question-entry" key={key}><h3>{q.question}</h3><span className={'badge ' + person.questionFreshness[key]}>{freshnessLabel[person.questionFreshness[key]]}</span>{q.lastError && <p className="inline-error">{q.lastError.message}</p>}{q.versions.at(-1) && <Evidence snapshot={q.versions.at(-1)!} />}<History versions={q.versions} /><button className="text-button" disabled={busy} onClick={() => void ask(undefined, q.question, true)}>Actualizar esta respuesta (usa Gemini)</button></article>)}</section>}
           </>}
-        </div>
-      </div>
-    </main>
-    <footer>Monitor de Integridad Pública · Mendoza · Síntesis asistida por IA, sujeta a verificación de fuentes.</footer>
+        </div>}
+        <footer><span>Monitor de Integridad Pública · Mendoza</span><span>Síntesis asistida · Fuentes y revisión humana</span></footer>
+      </main>
+    </div>
   </div>;
 }

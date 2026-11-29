@@ -2,6 +2,10 @@
 
 Aplicación de investigación de registros públicos con React, TypeScript, Express y Gemini con Google Search. Guarda identidades desambiguadas, informes por sección, fuentes y versiones. No asigna porcentajes de integridad ni certifica metodologías de organizaciones externas.
 
+## Interfaz de trabajo
+
+La biblioteca, el alta de identidad y el expediente están separados. El informe se navega por secciones y tiene vistas de fuentes y preguntas privadas, más descarga Markdown de las secciones públicas. Ver [INTERFAZ.md](INTERFAZ.md) para el flujo, las pruebas reales y el estado de integración.
+
 ## Inicio local con PostgreSQL (destino principal)
 
 Requisitos: Node.js 22 o posterior y PostgreSQL 17 (o Docker Compose). No se necesita una clave Gemini para leer datos ya guardados; sí para investigar o actualizar.

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { chromium, type Browser } from 'playwright-core';
 import { PostgresStore } from '../server/postgres.js';
@@ -35,6 +35,7 @@ test('UI real con PostgreSQL y Gemini simulado: guardar, cachear, cambiar identi
   await page.goto('http://127.0.0.1:' + port);
   await page.getByRole('heading', { name: 'Elegí una identidad para comenzar' }).waitFor();
   const register = async (discriminator: string) => {
+    if (!await page.getByLabel('Nombre completo', { exact: true }).isVisible()) await page.getByRole('button', { name: 'Nueva investigación', exact: true }).click();
     await page.getByLabel('Nombre completo', { exact: true }).fill(identity.fullName);
     await page.getByLabel('Cargo y período u otro dato distintivo', { exact: true }).fill(discriminator);
     await page.getByRole('button', { name: 'Guardar / abrir identidad' }).click();
@@ -57,6 +58,7 @@ test('UI real con PostgreSQL y Gemini simulado: guardar, cachear, cambiar identi
   await page.locator('.person-header').getByRole('heading', { name: identity.fullName }).waitFor();
   assert.equal(provider.calls.length, 4);
   // Editing the identity form must not rename the selected report.
+  await page.getByRole('button', { name: 'Nueva investigación', exact: true }).click();
   await page.getByLabel('Nombre completo', { exact: true }).fill('Otro nombre ficticio');
   assert.equal(await page.locator('.person-header h2').textContent(), identity.fullName);
   await register(otherIdentity.discriminator);
@@ -74,6 +76,43 @@ test('UI real con PostgreSQL y Gemini simulado: guardar, cachear, cambiar identi
   await profile.getByRole('button', { name: 'Reconsultar sección ahora' }).click();
   await page.getByRole('status').filter({ hasText: '1 sección actualizada' }).waitFor();
   await profile.getByText('Historial: 1 versión anterior').waitFor();
+  // New library controls filter local records without consuming the provider.
+  const callsBeforeFilters = provider.calls.length;
+  await page.locator('.app-rail').getByRole('button', { name: 'Investigaciones', exact: true }).click();
+  await page.getByLabel('Filtrar por nombre o cargo', { exact: true }).fill('LUCIA EJEMPLO');
+  await page.waitForFunction(() => document.querySelectorAll('.people-table tbody tr').length === 2);
+  await page.getByLabel('Filtrar por nombre o cargo', { exact: true }).fill('sin coincidencia local');
+  await page.getByRole('heading', { name: 'No hay coincidencias guardadas' }).waitFor();
+  assert.equal(provider.calls.length, callsBeforeFilters);
+  await page.getByLabel('Filtrar por nombre o cargo', { exact: true }).fill('');
+  await page.getByLabel('Estado del expediente', { exact: true }).selectOption('empty');
+  await page.getByRole('heading', { name: 'No hay coincidencias guardadas' }).waitFor();
+  await page.getByLabel('Estado del expediente', { exact: true }).selectOption('all');
+  await page.locator('.saved-person').filter({ hasText: identity.discriminator }).click();
+  await page.locator('.person-header h2').filter({ hasText: identity.fullName }).waitFor();
+  await page.locator('.report-tabs').getByRole('button', { name: 'Fuentes documentales' }).click();
+  await page.getByRole('heading', { name: 'Registro de fuentes', exact: true }).waitFor();
+  assert.equal(await page.locator('.source-register tbody tr').count(), 1, 'fuentes deduplicadas por URL');
+  assert.equal(await page.locator('.source-register').getByRole('link', { name: 'Documento de prueba' }).getAttribute('href'), source.url);
+  await page.locator('.report-tabs').getByRole('button', { name: 'Preguntas privadas', exact: true }).click();
+  const privateQuestion = 'Pregunta privada ficticia sobre este expediente';
+  await page.getByLabel('Pregunta para ' + identity.fullName, { exact: true }).fill(privateQuestion);
+  await page.getByRole('button', { name: 'Consultar / reutilizar respuesta', exact: true }).click();
+  await page.getByRole('heading', { name: privateQuestion, exact: true }).waitFor();
+  const downloadEvent = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Descargar informe', exact: true }).click();
+  const download = await downloadEvent;
+  const markdown = await readFile((await download.path())!, 'utf8');
+  assert.ok(markdown.includes(identity.fullName));
+  assert.ok(markdown.includes(source.url));
+  assert.ok(markdown.includes('Límites:'));
+  assert.ok(!markdown.includes(privateQuestion), 'la exportación pública no incluye preguntas privadas');
+  await page.locator('.report-tabs').getByRole('button', { name: 'Informe', exact: true }).click();
+  await page.locator('.section-index').getByRole('button', { name: 'Patrimonio y declaraciones' }).click();
+  await page.locator('.section').getByRole('heading', { name: 'Patrimonio y declaraciones', exact: true }).waitFor();
+  await page.locator('.section-index').getByRole('button', { name: 'Trayectoria pública' }).click();
+  await profile.getByRole('heading', { name: 'Trayectoria pública', exact: true }).waitFor();
+  assert.equal(provider.calls.length, callsBeforeFilters + 1, 'navegar y exportar no consulta al proveedor');
   const output = path.resolve(process.env.UI_OUTPUT_DIR || 'outputs');
   await mkdir(output, { recursive: true });
   await page.screenshot({ path: path.join(output, 'politicos-perfil.png'), fullPage: false });
