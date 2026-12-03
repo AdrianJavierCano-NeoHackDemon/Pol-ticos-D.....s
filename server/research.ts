@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  SECTION_IDS, PROMPT_VERSION, normalize, type SectionId, type Identity, type Person,
-  type PersonView, type Snapshot, type ProviderResult, type Freshness, type ResearchResult,
+  SECTION_IDS, PROMPT_VERSION, HISTORY_PAGE, normalize, type SectionId, type Identity, type Person,
+  type PersonView, type Snapshot, type ProviderResult, type Freshness, type ResearchResult, type VersionsPage,
 } from '../shared/contracts.js';
 import type { Store } from './storage.js';
 import { validateResult } from './evidence.js';
@@ -20,15 +20,16 @@ const QUESTION_TTL = 86400000;
 
 export class ResearchService {
   private flights = new Map<string, Promise<void>>();
-  constructor(readonly store: Store, readonly provider: Provider, private now = () => Date.now(), private maxCallsPerHour = 60) {}
+  constructor(readonly store: Store, readonly provider: Provider, readonly now = () => Date.now(), private maxCallsPerHour = 60) {}
   private freshness(snapshot?: Snapshot): Freshness {
     if (!snapshot) return 'missing';
     return snapshot.promptVersion === PROMPT_VERSION && snapshot.model === this.provider.model &&
       Date.parse(snapshot.expiresAt) > this.now() ? 'fresh' : 'stale';
   }
-  async view(id: string, owner = 'local'): Promise<PersonView> {
-    if (!await this.store.isSaved(id, owner)) throw Object.assign(new Error('Identidad no encontrada'), { status: 404 });
-    const p = await this.store.get(id, owner);
+  /** `skipSaved` es para el proceso interno de actualización, que opera sobre la caché pública sin sesión. */
+  async view(id: string, owner = 'local', options: { historyLimit?: number; skipSaved?: boolean } = {}): Promise<PersonView> {
+    if (!options.skipSaved && !await this.store.isSaved(id, owner)) throw Object.assign(new Error('Identidad no encontrada'), { status: 404 });
+    const p = await this.store.get(id, owner, options.historyLimit ?? HISTORY_PAGE);
     if (!p) throw Object.assign(new Error('Identidad no encontrada'), { status: 404 });
     p.questions = Object.fromEntries(Object.entries(p.questions).filter(([key]) => key.startsWith(owner + ':')).map(([key, value]) => [key.slice(owner.length + 1), value]));
     return { ...p,
@@ -52,13 +53,14 @@ export class ResearchService {
     this.flights.set(key, operation);
     return operation;
   }
-  async research(id: string, sections: SectionId[], force = false, owner = 'local'): Promise<ResearchResult> {
-    const initial = await this.view(id, owner);
+  async research(id: string, sections: SectionId[], force = false, owner = 'local', system = false): Promise<ResearchResult> {
+    const view = () => this.view(id, owner, { skipSaved: system });
+    const initial = await view();
     const updated: SectionId[] = [], reused: SectionId[] = [], errors: ResearchResult['errors'] = [];
     await Promise.all([...new Set(sections)].map(async section => {
       try {
         await this.once(id + ':' + section, () => this.store.withLock(id + ':' + section, async () => {
-          const current = await this.view(id, owner);
+          const current = await view();
           const changedWhileWaiting = current.sections[section]?.at(-1)?.revision !== initial.sections[section]?.at(-1)?.revision;
           if ((!force || changedWhileWaiting) && current.freshness[section] === 'fresh') { reused.push(section); return; }
           const previous = current.sections[section]?.at(-1);
@@ -77,12 +79,12 @@ export class ResearchService {
             throw error;
           }
         }));
-        const after = await this.view(id, owner);
+        const after = await view();
         if (after.sections[section]?.at(-1)?.revision !== initial.sections[section]?.at(-1)?.revision) updated.push(section);
         else if (!reused.includes(section)) reused.push(section);
-      } catch (error) { errors.push({ section, message: publicError(error) }); }
+      } catch (error) { errors.push({ section, message: publicError(error), code: (error as { code?: string })?.code }); }
     }));
-    return { person: await this.view(id, owner), updated, reused, errors };
+    return { person: await view(), updated, reused, errors };
   }
   async ask(id: string, question: string, force = false, owner = 'local') {
     const initial = await this.view(id, owner);
@@ -112,6 +114,20 @@ export class ResearchService {
     }));
     return { person: await this.view(id, owner), questionKey: key, reused };
   }
+  /** Versiones anteriores de una sección, por páginas. Solo para identidades guardadas por la sesión. */
+  async versions(id: string, section: SectionId, owner: string, before?: string, limit = HISTORY_PAGE): Promise<VersionsPage> {
+    if (!await this.store.isSaved(id, owner)) throw Object.assign(new Error('Identidad no encontrada'), { status: 404 });
+    return this.store.versions(id, section, before, limit);
+  }
+  /** Quita una identidad de la biblioteca de la sesión junto con sus preguntas privadas. */
+  async forget(id: string, owner: string) {
+    if (!await this.store.isSaved(id, owner)) throw Object.assign(new Error('Identidad no encontrada'), { status: 404 });
+    return this.store.deleteOwnerData(owner, id);
+  }
+  /** Borra todo el historial privado de la sesión y la propia sesión. */
+  forgetAll(owner: string) { return this.store.deleteOwnerData(owner); }
+  /** Retención: sesiones vencidas con su historial privado y tareas viejas. */
+  purge() { return this.store.purgeExpired(new Date(this.now()).toISOString()); }
   async idle() { await Promise.allSettled([...this.flights.values()]); }
 }
 export function publicError(error: unknown): string {

@@ -1,14 +1,16 @@
 import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID, createHash, randomBytes } from 'node:crypto';
-import { identitySchema, normalize, type Identity, type Person } from '../shared/contracts.js';
+import { identitySchema, normalize, type Identity, type Person, type SectionId, type VersionsPage } from '../shared/contracts.js';
 
-import type { Store } from './storage.js';
+import type { ForgetResult, PurgeResult, Store } from './storage.js';
 interface Database { schemaVersion: 1; people: Record<string, Person>; saved: Record<string, string[]>; sessions: Record<string, { owner: string; expiresAt: number }> }
 export const identityId = (identity: Identity) => createHash('sha256')
   .update(JSON.stringify([identity.fullName, identity.jurisdiction, identity.discriminator].map(normalize))).digest('hex');
 
 export class FileStore implements Store {
+  /** Sin cola duradera: las actualizaciones en segundo plano requieren PostgreSQL. */
+  readonly jobs = undefined;
   private db: Database = { schemaVersion: 1, people: {}, saved: {}, sessions: {} };
   private queue: Promise<unknown> = Promise.resolve();
   private lock?: Awaited<ReturnType<typeof open>>;
@@ -47,7 +49,58 @@ export class FileStore implements Store {
     return store;
   }
   private get file() { return path.join(this.directory, 'reports.json'); }
-  async get(id: string): Promise<Person | undefined> { const value = this.db.people[id]; return value ? structuredClone(value) : undefined; }
+  async get(id: string, _owner?: string, historyLimit?: number): Promise<Person | undefined> {
+    const value = this.db.people[id]; if (!value) return undefined;
+    const person = structuredClone(value);
+    if (historyLimit !== undefined) {
+      person.historyTotals = {};
+      for (const [section, versions] of Object.entries(person.sections) as [SectionId, NonNullable<Person['sections'][SectionId]>][]) {
+        person.historyTotals[section] = versions.length;
+        person.sections[section] = versions.slice(-historyLimit);
+      }
+    }
+    return person;
+  }
+  async versions(id: string, section: SectionId, before: string | undefined, limit: number): Promise<VersionsPage> {
+    const all = this.db.people[id]?.sections[section] ?? [];
+    const end = before === undefined ? all.length : all.findIndex(s => s.revision === before);
+    if (end < 0) return { versions: [], hasMore: false };
+    const start = Math.max(0, end - limit);
+    return { versions: structuredClone(all.slice(start, end)), hasMore: start > 0 };
+  }
+  private static removeOwner(db: Database, owner: string, personId?: string): ForgetResult {
+    const result = { savedPeople: 0, questions: 0 };
+    const ids = personId ? [personId] : Object.keys(db.people);
+    for (const id of ids) {
+      const person = db.people[id]; if (!person) continue;
+      for (const key of Object.keys(person.questions)) if (key.startsWith(owner + ':')) { delete person.questions[key]; result.questions++; }
+    }
+    const saved = db.saved[owner] ?? [];
+    const remaining = personId ? saved.filter(id => id !== personId) : [];
+    result.savedPeople = saved.length - remaining.length;
+    if (remaining.length) db.saved[owner] = remaining; else delete db.saved[owner];
+    return result;
+  }
+  async deleteOwnerData(owner: string, personId?: string): Promise<ForgetResult> {
+    return this.mutate(db => {
+      const result = FileStore.removeOwner(db, owner, personId);
+      if (!personId) for (const [hash, session] of Object.entries(db.sessions)) if (session.owner === owner) delete db.sessions[hash];
+      return result;
+    });
+  }
+  async purgeExpired(nowIso: string): Promise<PurgeResult> {
+    const now = Date.parse(nowIso);
+    return this.mutate(db => {
+      const result: PurgeResult = { sessions: 0, savedPeople: 0, questions: 0, jobs: 0 };
+      for (const [hash, session] of Object.entries(db.sessions)) {
+        if (session.expiresAt > now) continue;
+        const removed = FileStore.removeOwner(db, session.owner);
+        result.savedPeople += removed.savedPeople; result.questions += removed.questions;
+        delete db.sessions[hash]; result.sessions++;
+      }
+      return result;
+    });
+  }
   async list(owner: string): Promise<Person[]> { return structuredClone((this.db.saved[owner] ?? []).map(id => this.db.people[id]).filter(Boolean)); }
   async summaries(owner: string) {
     return (await this.list(owner)).map(p => ({

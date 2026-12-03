@@ -1,7 +1,7 @@
 import express, { type ErrorRequestHandler } from 'express';
 import path from 'node:path';
 import { ZodError } from 'zod';
-import { identitySchema, researchSchema, questionSchema } from '../shared/contracts.js';
+import { identitySchema, researchSchema, questionSchema, sectionIdSchema, versionsQuerySchema } from '../shared/contracts.js';
 import { ResearchService, publicError } from './research.js';
 
 export function createApp(service: ResearchService, options: { staticDir?: string; allowedOrigins?: string[]; rateLimit?: number; secureCookies?: boolean } = {}) {
@@ -44,6 +44,18 @@ export function createApp(service: ResearchService, options: { staticDir?: strin
   app.get('/api/people', route(async (_req, res) => res.json(await service.list(res.locals.owner))));
   app.post('/api/people', route(async (req, res) => res.json(await service.create(identitySchema.parse(req.body), res.locals.owner))));
   app.get('/api/people/:id', route(async (req, res) => res.json(await service.view(String(req.params.id), res.locals.owner))));
+  app.get('/api/people/:id/sections/:section/versions', route(async (req, res) => {
+    const query = versionsQuerySchema.parse(req.query), section = sectionIdSchema.parse(req.params.section);
+    res.json(await service.versions(String(req.params.id), section, res.locals.owner, query.before, query.limit));
+  }));
+  // Quitar de la biblioteca: borra el vínculo y las preguntas privadas; el informe público queda como caché compartida.
+  app.delete('/api/people/:id', route(async (req, res) => { await service.forget(String(req.params.id), res.locals.owner); res.status(204).end(); }));
+  // Borrar todo el historial privado y la sesión; la cookie se invalida.
+  app.delete('/api/session', route(async (_req, res) => {
+    await service.forgetAll(res.locals.owner);
+    res.clearCookie('integrity_session', { httpOnly: true, sameSite: 'strict', secure: options.secureCookies ?? false, path: '/api' });
+    res.status(204).end();
+  }));
   app.post('/api/people/:id/research', route(async (req, res) => {
     const body = researchSchema.parse(req.body);
     res.json(await service.research(String(req.params.id), body.sections, body.force, res.locals.owner));
