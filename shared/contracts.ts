@@ -72,6 +72,8 @@ export interface Person {
   sections: Partial<Record<SectionId, Snapshot[]>>;
   questions: Record<string, QuestionEntry>;
   lastErrors: Partial<Record<SectionId, AttemptError>>;
+  /** Total de versiones guardadas por sección; `sections` puede contener solo las más recientes. */
+  historyTotals?: Partial<Record<SectionId, number>>;
 }
 export type Freshness = 'missing' | 'fresh' | 'stale';
 export interface PersonView extends Person {
@@ -79,7 +81,14 @@ export interface PersonView extends Person {
   questionFreshness: Record<string, Freshness>;
 }
 export interface PersonSummary { id: string; identity: Identity; updatedAt: string | null }
-export interface ResearchResult { person: PersonView; updated: SectionId[]; reused: SectionId[]; errors: { section: SectionId; message: string }[] }
+export interface ResearchResult { person: PersonView; updated: SectionId[]; reused: SectionId[]; errors: { section: SectionId; message: string; code?: string }[] }
+/** Versiones de una sección que se devuelven por defecto; el resto se pide por páginas. */
+export const HISTORY_PAGE = 10;
+export interface VersionsPage { versions: Snapshot[]; hasMore: boolean }
+export const versionsQuerySchema = z.object({
+  before: z.string().uuid().optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(HISTORY_PAGE),
+}).strict();
 export const researchSchema = z.object({
   sections: z.array(sectionIdSchema).min(1).max(7),
   force: z.boolean().default(false),

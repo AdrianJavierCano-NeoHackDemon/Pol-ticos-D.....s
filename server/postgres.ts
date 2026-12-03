@@ -1,11 +1,11 @@
 import { Pool, type PoolClient } from 'pg';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { PROJECT_ROOT } from './paths.js';
-import { identitySchema, type Identity, type Person, type SectionId, type Snapshot } from '../shared/contracts.js';
+import { identitySchema, type Identity, type Person, type SectionId, type Snapshot, type VersionsPage } from '../shared/contracts.js';
 import { identityId } from './store.js';
-import type { Store } from './storage.js';
+import type { ForgetResult, Job, JobStore, PurgeResult, StaleQuery, Store } from './storage.js';
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 export class PostgresStore implements Store {
@@ -22,17 +22,31 @@ export class PostgresStore implements Store {
     try {
       await client.query('BEGIN');
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended('integrity:migrate', 0))");
-      await client.query(await readFile(path.join(PROJECT_ROOT, 'migrations', '001_initial.sql'), 'utf8'));
+      const directory = path.join(PROJECT_ROOT, 'migrations');
+      // Cada archivo es idempotente; se aplican en orden alfabético bajo el mismo bloqueo.
+      for (const file of (await readdir(directory)).filter(name => /^\d{3}_.+\.sql$/.test(name)).sort())
+        await client.query(await readFile(path.join(directory, file), 'utf8'));
       await client.query('COMMIT');
     } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
   }
-  private async read(client: Pick<PoolClient, 'query'>, id: string, owner?: string): Promise<Person | undefined> {
+  private async read(client: Pick<PoolClient, 'query'>, id: string, owner?: string, historyLimit?: number): Promise<Person | undefined> {
     const result = await client.query('SELECT * FROM people WHERE id=$1', [id]);
     const row = result.rows[0]; if (!row) return undefined;
     const person: Person = { id, identity: identitySchema.parse(row.identity), createdAt: new Date(row.created_at).toISOString(),
       version: Number(row.version), sections: {}, questions: {}, lastErrors: {} };
-    const sections = await client.query('SELECT section, snapshot FROM section_versions WHERE person_id=$1 ORDER BY sequence', [id]);
-    for (const entry of sections.rows) (person.sections[entry.section as SectionId] ??= []).push(entry.snapshot as Snapshot);
+    // Con límite, solo viaja la ventana más reciente de cada sección; el total permite pedir el resto por páginas.
+    const sections = await client.query(`
+      SELECT section, snapshot, total FROM (
+        SELECT section, snapshot, sequence,
+          row_number() OVER (PARTITION BY section ORDER BY sequence DESC) AS position,
+          count(*) OVER (PARTITION BY section) AS total
+        FROM section_versions WHERE person_id=$1
+      ) versions WHERE $2::int IS NULL OR position <= $2::int ORDER BY sequence`, [id, historyLimit ?? null]);
+    if (historyLimit !== undefined) person.historyTotals = {};
+    for (const entry of sections.rows) {
+      (person.sections[entry.section as SectionId] ??= []).push(entry.snapshot as Snapshot);
+      if (person.historyTotals) person.historyTotals[entry.section as SectionId] = Number(entry.total);
+    }
     const questions = owner ? await client.query('SELECT * FROM questions WHERE person_id=$1 AND owner_id=$2', [id, owner]) : { rows: [] };
     for (const q of questions.rows) person.questions[q.owner_id + ':' + q.question_key] = { question: q.question, versions: [] };
     const versions = owner ? await client.query('SELECT * FROM question_versions WHERE person_id=$1 AND owner_id=$2 ORDER BY sequence', [id, owner]) : { rows: [] };
@@ -43,11 +57,11 @@ export class PostgresStore implements Store {
     for (const e of qerrors.rows) person.questions[e.owner_id + ':' + e.question_key]!.lastError = e.error;
     return person;
   }
-  async get(id: string, owner?: string) {
+  async get(id: string, owner?: string, historyLimit?: number) {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      const result = await this.read(client, id, owner);
+      const result = await this.read(client, id, owner, historyLimit);
       await client.query('COMMIT'); return result;
     } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
   }
@@ -94,8 +108,9 @@ export class PostgresStore implements Store {
     try {
       await client.query('BEGIN');
       await client.query('SELECT id FROM people WHERE id=$1 FOR UPDATE', [id]);
-      const person = await this.read(client, id, owner);
+      const person = await this.read(client, id, owner, 1);
       if (!person) throw new Error('Identidad no encontrada');
+      delete person.historyTotals;
       const existing = new Set([...Object.values(person.sections).flat(), ...Object.values(person.questions).flatMap(q => q.versions)].map(s => s.revision));
       change(person); person.version++;
       // Snapshots are append-only. Never overwrite history on retry.
@@ -158,7 +173,8 @@ export class PostgresStore implements Store {
         await client.query('DELETE FROM provider_leases WHERE expires_at<=now()');
         await client.query("DELETE FROM provider_calls WHERE started_at < now()-interval '1 hour'");
         const budget = (await client.query('SELECT count(*)::int AS total, count(*) FILTER(WHERE owner_id=$1)::int AS personal FROM provider_calls', [owner])).rows[0];
-        if (budget.total >= limit || budget.personal >= Math.min(20, limit)) throw new Error('Límite horario de consumo alcanzado');
+        if (budget.total >= limit || budget.personal >= Math.min(20, limit))
+          throw Object.assign(new Error('Límite horario de consumo alcanzado'), { code: 'GEMINI_LOCAL_BUDGET' });
         const count = (await client.query('SELECT count(*)::int AS count FROM provider_leases')).rows[0].count;
         if (count < 2) {
           await client.query("INSERT INTO provider_leases(id,expires_at) VALUES($1,now()+interval '90 seconds')", [lease]);
@@ -172,5 +188,86 @@ export class PostgresStore implements Store {
     try { return await task(); }
     finally { await this.pool.query('DELETE FROM provider_leases WHERE id=$1', [lease]); }
   }
+  async versions(id: string, section: SectionId, before: string | undefined, limit: number): Promise<VersionsPage> {
+    const rows = (await this.pool.query(`
+      SELECT snapshot FROM section_versions WHERE person_id=$1 AND section=$2 AND
+        ($3::uuid IS NULL OR sequence < (SELECT sequence FROM section_versions WHERE revision=$3::uuid AND person_id=$1 AND section=$2))
+      ORDER BY sequence DESC LIMIT $4::int`, [id, section, before ?? null, limit + 1])).rows;
+    return { versions: rows.slice(0, limit).reverse().map(row => row.snapshot as Snapshot), hasMore: rows.length > limit };
+  }
+  private async removeOwners(client: Pick<PoolClient, 'query'>, owners: string[], personId?: string): Promise<ForgetResult> {
+    const scope = personId ? 'owner_id = ANY($1::uuid[]) AND person_id=$2' : 'owner_id = ANY($1::uuid[])';
+    const args = personId ? [owners, personId] : [owners];
+    await client.query('DELETE FROM question_versions WHERE ' + scope, args);
+    await client.query('DELETE FROM question_errors WHERE ' + scope, args);
+    const questions = await client.query('DELETE FROM questions WHERE ' + scope, args);
+    const saved = await client.query('DELETE FROM saved_people WHERE ' + scope, args);
+    return { savedPeople: saved.rowCount ?? 0, questions: questions.rowCount ?? 0 };
+  }
+  async deleteOwnerData(owner: string, personId?: string): Promise<ForgetResult> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await this.removeOwners(client, [owner], personId);
+      if (!personId) await client.query('DELETE FROM sessions WHERE owner_id=$1', [owner]);
+      await client.query('COMMIT'); return result;
+    } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
+  }
+  async purgeExpired(nowIso: string): Promise<PurgeResult> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const gone = await client.query('DELETE FROM sessions WHERE expires_at <= $1::timestamptz RETURNING owner_id', [nowIso]);
+      const owners = [...new Set(gone.rows.map(row => row.owner_id as string))];
+      const removed = owners.length ? await this.removeOwners(client, owners) : { savedPeople: 0, questions: 0 };
+      const jobs = await client.query("DELETE FROM research_jobs WHERE status IN ('done','failed') AND updated_at < $1::timestamptz - interval '7 days'", [nowIso]);
+      await client.query('COMMIT');
+      return { sessions: gone.rowCount ?? 0, ...removed, jobs: jobs.rowCount ?? 0 };
+    } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
+  }
+  readonly jobs: JobStore = {
+    staleSections: async (query: StaleQuery) => (await this.pool.query(`
+      SELECT latest.person_id, latest.section FROM (
+        SELECT DISTINCT ON (person_id, section) person_id, section, snapshot
+        FROM section_versions ORDER BY person_id, section, sequence DESC
+      ) latest
+      JOIN saved_people saved ON saved.person_id = latest.person_id
+      WHERE ((latest.snapshot->>'expiresAt')::timestamptz <= $1::timestamptz
+             OR latest.snapshot->>'promptVersion' IS DISTINCT FROM $3 OR latest.snapshot->>'model' IS DISTINCT FROM $4)
+        AND NOT EXISTS (SELECT 1 FROM section_errors e WHERE e.person_id=latest.person_id AND e.section=latest.section
+                        AND (e.error->>'at')::timestamptz > $2::timestamptz)
+        AND NOT EXISTS (SELECT 1 FROM research_jobs j WHERE j.person_id=latest.person_id AND j.section=latest.section
+                        AND j.status IN ('pending','running'))
+      GROUP BY latest.person_id, latest.section
+      ORDER BY count(*) DESC, latest.person_id, latest.section
+      LIMIT $5::int`, [query.nowIso, query.errorCutoffIso, query.promptVersion, query.model, query.limit]))
+      .rows.map(row => ({ personId: row.person_id as string, section: row.section as SectionId })),
+    enqueue: async (items, nowIso) => {
+      if (!items.length) return 0;
+      const result = await this.pool.query(`
+        INSERT INTO research_jobs(id, person_id, section, status, run_at, created_at, updated_at)
+        SELECT gen_random_uuid(), t.person_id, t.section, 'pending', $3::timestamptz, $3::timestamptz, $3::timestamptz
+        FROM unnest($1::text[], $2::text[]) AS t(person_id, section) ON CONFLICT DO NOTHING`,
+        [items.map(i => i.personId), items.map(i => i.section), nowIso]);
+      return result.rowCount ?? 0;
+    },
+    claim: async (nowIso, leaseMs): Promise<Job | undefined> => {
+      // Una sola sentencia con SKIP LOCKED: varias instancias nunca toman la misma tarea.
+      const row = (await this.pool.query(`
+        UPDATE research_jobs SET status='running', attempts=attempts+1, updated_at=$1::timestamptz,
+          lease_expires_at=$1::timestamptz + make_interval(secs => $2::double precision)
+        WHERE id = (SELECT id FROM research_jobs
+          WHERE (status='pending' AND run_at <= $1::timestamptz) OR (status='running' AND lease_expires_at <= $1::timestamptz)
+          ORDER BY run_at, created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+        RETURNING id, person_id, section, attempts`, [nowIso, leaseMs / 1000])).rows[0];
+      return row ? { id: row.id, personId: row.person_id, section: row.section as SectionId, attempts: row.attempts } : undefined;
+    },
+    complete: async (id, nowIso) => { await this.pool.query("UPDATE research_jobs SET status='done', lease_expires_at=NULL, last_error=NULL, updated_at=$2::timestamptz WHERE id=$1", [id, nowIso]); },
+    retry: async (id, runAtIso, countAttempt, message, nowIso) => {
+      await this.pool.query(`UPDATE research_jobs SET status='pending', lease_expires_at=NULL, run_at=$2::timestamptz, last_error=$3,
+        attempts = GREATEST(0, attempts - CASE WHEN $4 THEN 0 ELSE 1 END), updated_at=$5::timestamptz WHERE id=$1`, [id, runAtIso, message.slice(0, 500), countAttempt, nowIso]);
+    },
+    fail: async (id, message, nowIso) => { await this.pool.query("UPDATE research_jobs SET status='failed', lease_expires_at=NULL, last_error=$2, updated_at=$3::timestamptz WHERE id=$1", [id, message.slice(0, 500), nowIso]); },
+  };
   async close() { await Promise.all([this.pool.end(), this.lockPool.end()]); }
 }

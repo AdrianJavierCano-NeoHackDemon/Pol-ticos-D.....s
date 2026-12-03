@@ -6,6 +6,7 @@ import { FileStore } from './store.js';
 import { ResearchService } from './research.js';
 import { GeminiProvider } from './gemini.js';
 import { createApp } from './app.js';
+import { BackgroundWorker } from './background.js';
 
 const root = PROJECT_ROOT;
 const production = COMPILED_SERVER || process.env.NODE_ENV === 'production';
@@ -23,6 +24,10 @@ if (store instanceof PostgresStore) await store.migrate();
 const service = new ResearchService(store, new GeminiProvider({
   apiKey: process.env.GEMINI_API_KEY, model: process.env.GEMINI_MODEL, maxCallsPerHour: maxCalls,
 }), () => Date.now(), maxCalls);
+// La retención corre siempre (solo PostgreSQL guarda tareas). La actualización automática gasta cuota: es opt-in.
+const refresh = process.env.BACKGROUND_REFRESH === 'true' && !!process.env.GEMINI_API_KEY && !!store.jobs;
+const worker = new BackgroundWorker(service, { refresh, batch: Number(process.env.BACKGROUND_BATCH || 5) });
+const intervalMs = Math.max(30, Number(process.env.BACKGROUND_INTERVAL_SECONDS || 300)) * 1000;
 const origins = process.env.APP_ORIGIN ? [process.env.APP_ORIGIN] : undefined;
 const app = createApp(service, {
   staticDir: production ? path.join(root, 'dist') : undefined,
@@ -30,12 +35,14 @@ const app = createApp(service, {
 });
 const server = app.listen(port, '127.0.0.1', () => {
   console.log('Monitor local: http://127.0.0.1:' + port);
+  worker.start(intervalMs);
+  if (refresh) console.log('Actualización automática de secciones vencidas activa.');
   if (!process.env.GEMINI_API_KEY) console.log('Sin clave Gemini: podés consultar datos guardados; la investigación externa queda deshabilitada.');
 });
 let closing = false;
 async function close() {
   if (closing) return; closing = true;
-  server.close(async () => { await service.idle(); await store.close(); });
+  server.close(async () => { await worker.stop(); await service.idle(); await store.close(); });
 }
 process.on('SIGINT', close);
 process.on('SIGTERM', close);

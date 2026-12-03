@@ -29,7 +29,9 @@ La clave de caché es SHA-256 de nombre, jurisdicción y cargo/período u otro d
 
 Los informes de registros públicos son caché compartida entre visitantes que registran la misma identidad. Cada visitante tiene una cookie de sesión aleatoria HttpOnly y SameSite=Strict, con 90 días de duración. La base solo conserva su hash. Las búsquedas guardadas y preguntas se consultan por propietario de sesión; el texto de una pregunta no se devuelve a otras sesiones ni se usa en un informe público. Una pregunta incluye su propia respuesta previa como contexto, nunca preguntas de terceros.
 
-Las sesiones anónimas no son cuentas con login, recuperación o sincronización entre dispositivos. Borrar la cookie pierde el acceso a ese historial privado; no se debe ingresar información sensible. No se han implementado OIDC, administración de cuentas, borrado autoservicio ni retención automática del historial: son trabajo pendiente antes de una publicación pública operativa.
+Las sesiones anónimas no son cuentas con login, recuperación o sincronización entre dispositivos. Borrar la cookie pierde el acceso a ese historial privado; no se debe ingresar información sensible. **Borrado y retención.** Cada visitante puede quitar una identidad de su biblioteca (`DELETE /api/people/:id`, borra el vínculo y sus preguntas privadas sobre esa persona) o borrar todo su historial y su sesión (`DELETE /api/session`, desde "Metodología y privacidad"). El informe público no se borra: es caché compartida con otros visitantes. Al vencer la sesión (90 días) un proceso diario elimina automáticamente su biblioteca y sus preguntas; las tareas terminadas se limpian a los 7 días. Una identidad que nadie guarda deja de actualizarse en segundo plano.
+
+No se han implementado OIDC ni cuentas recuperables: siguen pendientes antes de una publicación pública operativa.
 
 Investigar envía a Google la identidad, la sección solicitada y la versión anterior de esa sección. Una consulta guardada vigente no envía datos a Google. Las claves, URL de base y cookies no se envían al modelo ni se registran en los errores públicos.
 
@@ -48,6 +50,7 @@ Investigar envía a Google la identidad, la sección solicitada y la versión an
 - “Reconsultar sección ahora” fuerza exclusivamente esa sección. Actualizar una pregunta afecta únicamente esa respuesta privada.
 - La clave de deduplicación es identidad+sección; para preguntas incluye propietario+pregunta normalizada. Solicitudes idénticas en paralelo comparten trabajo dentro del proceso y mediante advisory locks de PostgreSQL entre instancias.
 - Cada actualización recibe la versión previa y su fecha como contexto. Se guarda una nueva instantánea completa de la sección. No hay un feed documental, ETags ni revalidación HTTP por URL: Gemini puede volver a buscar toda la sección. No se promete actualización exclusivamente por documentos nuevos.
+- **Actualización automática (opt-in).** Con `BACKGROUND_REFRESH=true`, PostgreSQL y `GEMINI_API_KEY`, un worker encola cada `BACKGROUND_INTERVAL_SECONDS` (300 por defecto) hasta `BACKGROUND_BATCH` secciones vencidas ya investigadas de identidades guardadas, las más guardadas primero, y las procesa. Las tareas viven en la tabla `research_jobs`: varias instancias no toman la misma, un proceso interrumpido se recupera al vencer su lease de 5 minutos, los fallos se reintentan con espera exponencial (2, 4, 8… hasta 1 h; 5 intentos), la cuota o el presupuesto agotados difieren la tarea sin gastar intentos y los errores de configuración (clave, acceso, modelo) fallan sin reintentar. Una sección que falló no se vuelve a encolar durante 1 hora. Las llamadas usan el presupuesto compartido y un dueño interno, por lo que el tope por dueño (20 por hora) limita el consumo automático. Está desactivado por defecto porque gasta cuota.
 - Los snapshots anteriores son inmutables. Los errores se guardan aparte y no borran el último resultado válido. No hay actualizaciones periódicas ni recálculos de otras personas.
 - Cambiar `PROMPT_VERSION` o `GEMINI_MODEL` invalida vigencia, sin borrar historia. Las URLs se deduplican quitando fragmentos y parámetros de seguimiento conocidos, manteniendo otros parámetros significativos.
 
@@ -65,7 +68,7 @@ PostgreSQL coordina entre instancias un máximo de 2 llamadas al proveedor simul
 
 Hay un límite HTTP adicional de 30 escrituras por minuto por proceso, JSON de hasta 16 KB y entradas de longitud acotada. Es un freno local, no una defensa distribuida completa contra abuso. No exponer directamente el puerto de Node: conserva loopback; para publicación se necesita proxy HTTPS, `APP_ORIGIN` exacto y `COOKIE_SECURE=true`, límites perimetrales y revisión de autenticación/retención.
 
-Los pools de datos y coordinación están separados para evitar agotamiento circular al esperar locks. La base usa índices para secciones/versiones, sesiones y consumo. Este diseño habilita varias instancias; no se midió capacidad de usuarios ni se garantiza una cifra de concurrencia. La lectura de perfiles/historia y las cuotas deben medirse y ajustarse antes de escalar; no se incluye una cola durable de trabajos ni recuperación automática de una petición interrumpida.
+Los pools de datos y coordinación están separados para evitar agotamiento circular al esperar locks. La base usa índices para secciones/versiones, sesiones y consumo. Este diseño habilita varias instancias; no se midió capacidad de usuarios ni se garantiza una cifra de concurrencia. Las cuotas deben medirse y ajustarse antes de escalar. La cola durable cubre solo las actualizaciones en segundo plano: una petición interrumpida de un visitante no se reintenta sola, y el visitante debe repetirla.
 
 ## Verificación
 
@@ -85,7 +88,7 @@ Las pruebas automáticas usan proveedores simulados y un servidor HTTP local; no
 
 El servidor de producción inicia con JavaScript compilado y no depende de herramientas de desarrollo. Vite y sus plugins son dependencias de desarrollo. Se actualizaron paquetes dentro de sus rangos compatibles y se fijó una resolución `qs >=6.17.1` para las alertas heredadas de Express 4; los tests de API y navegador cubren la integración.
 
-La biblioteca consulta un resumen SQL sin cargar los textos de informes o preguntas de otros visitantes. Las escrituras insertan únicamente nuevas versiones; no reinsertan todo el historial. Los perfiles conservan acceso a la historia completa: antes de volúmenes grandes conviene paginar esa lectura y medirla con datos representativos. La presencia de PostgreSQL no equivale a una garantía de capacidad.
+La biblioteca consulta un resumen SQL sin cargar los textos de informes o preguntas de otros visitantes. Las escrituras insertan únicamente nuevas versiones; no reinsertan todo el historial. El expediente devuelve las 10 versiones más recientes de cada sección con el total (`historyTotals`); las anteriores se piden por páginas con `GET /api/people/:id/sections/:section/versions?before=<revision>&limit=10` (1 a 50). Actualizar una sección ya no relee ni reinserta la historia. Las preguntas privadas siguen cargándose completas (hay un máximo de 100 por identidad). Conviene medir con datos representativos. La presencia de PostgreSQL no equivale a una garantía de capacidad.
 
 ## Continuar desde otro equipo, Antigravity o un entorno Cloud
 

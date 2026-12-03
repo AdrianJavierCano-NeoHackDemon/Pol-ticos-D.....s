@@ -45,7 +45,7 @@ test('persiste tras reinicio, reutiliza consultas vigentes y expira solo una sec
 });
 test('deduplica consultas idénticas concurrentes y refrescos forzados entre servicios', async t => {
   const s = await setup(); t.after(() => s.store.close()); s.provider.delay = 30;
-  const a = await s.service.create(identity), second = new ResearchService(s.store, s.provider);
+  const a = await s.service.create(identity), second = new ResearchService(s.store, s.provider, () => Date.parse('2026-11-01T12:00:00Z'));
   await Promise.all(Array.from({ length: 8 }, () => s.service.research(a.id, ['profile'])));
   assert.equal(s.provider.calls.length, 1);
   await Promise.all([s.service.research(a.id, ['profile'], true), second.research(a.id, ['profile'], true)]);
@@ -154,4 +154,26 @@ test('los errores de Gemini exponen solo categorías sanitizadas, sin credencial
     assert.equal(error.message.includes('NEVER-PRINT-THIS'), false);
     assert.equal(publicError(error).includes('NEVER-PRINT-THIS'), false);
   }
+});
+test('almacén de archivos: versiones acotadas, páginas, borrado por dueño y retención', async t => {
+  const s = await setup(); t.after(() => s.store.close());
+  const a = await s.service.create(identity, 'dueño-a'); await s.service.create(identity, 'dueño-b');
+  for (let i = 0; i < 12; i++) { s.advance(1000); await s.service.research(a.id, ['legal'], true, 'dueño-a'); }
+  const view = await s.service.view(a.id, 'dueño-a');
+  assert.equal(view.sections.legal?.length, 10); assert.equal(view.historyTotals?.legal, 12);
+  const older = await s.service.versions(a.id, 'legal', 'dueño-a', view.sections.legal![0].revision, 10);
+  assert.equal(older.versions.length, 2); assert.equal(older.hasMore, false);
+  assert.equal((await s.service.versions(a.id, 'legal', 'dueño-a', undefined, 4)).hasMore, true);
+  await s.service.ask(a.id, 'Pregunta privada', false, 'dueño-a');
+  assert.deepEqual(await s.service.forget(a.id, 'dueño-a'), { savedPeople: 1, questions: 1 });
+  await assert.rejects(s.service.view(a.id, 'dueño-a'), /no encontrada/);
+  assert.equal((await s.service.view(a.id, 'dueño-b')).sections.legal?.length, 10, 'la caché pública queda para otros');
+  const expired = await s.store.session();
+  await s.service.create(otherIdentity, expired.owner);
+  assert.deepEqual(await s.service.purge(), { sessions: 0, savedPeople: 0, questions: 0, jobs: 0 });
+  s.advance(91 * 86400000 + 1);
+  // El almacén de archivos usa el reloj real para vencer sesiones: se compara con el reloj del servicio.
+  const purged = await s.store.purgeExpired(new Date(Date.now() + 91 * 86400000).toISOString());
+  assert.equal(purged.sessions, 1); assert.equal(purged.savedPeople, 1);
+  assert.equal((await s.service.list(expired.owner)).length, 0);
 });
