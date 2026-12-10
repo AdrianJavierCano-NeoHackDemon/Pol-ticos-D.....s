@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Shield, Search, RefreshCw, BookOpen, AlertCircle, Plus, Send, Layers3, FileText, Download, MessageSquare } from 'lucide-react';
+import { Shield, Search, RefreshCw, BookOpen, AlertCircle, Plus, Send, Layers3, FileText, Download, MessageSquare, Trash2 } from 'lucide-react';
 import {
   BASE_SECTIONS, EXTRA_SECTIONS, SECTION_IDS, SECTION_LABELS, LEGAL_LABELS, normalize,
   type Identity, type PersonSummary, type PersonView, type Snapshot, type SectionId, type Freshness,
 } from '../shared/contracts';
-import { listPeople, createPerson, getPerson, researchPerson, askQuestion } from './services/geminiService';
+import { listPeople, createPerson, getPerson, researchPerson, askQuestion, getVersions, forgetPerson, forgetEverything } from './services/geminiService';
 import { SelectionGuard } from './selection';
 
 const date = (value: string) => new Date(value).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' });
@@ -38,12 +38,14 @@ export function Evidence({ snapshot }: { snapshot: Snapshot }) {
     <p className="muted provenance">Consultado: {date(snapshot.updatedAt)} · Vence: {date(snapshot.expiresAt)} · Modelo: {snapshot.model}</p>
   </div>;
 }
-function History({ versions }: { versions: Snapshot[] }) {
-  if (versions.length < 2) return null;
-  return <details className="history"><summary>Historial: {versions.length - 1} {versions.length === 2 ? 'versión anterior' : 'versiones anteriores'}</summary>
+function History({ versions, total, onMore, loadingMore }: { versions: Snapshot[]; total?: number; onMore?: () => void; loadingMore?: boolean }) {
+  const all = Math.max(total ?? versions.length, versions.length), missing = all - versions.length;
+  if (all < 2) return null;
+  return <details className="history"><summary>Historial: {all - 1} {all === 2 ? 'versión anterior' : 'versiones anteriores'}</summary>
     {versions.slice(0, -1).slice().reverse().map(s => <details key={s.revision}>
       <summary>{date(s.updatedAt)} · {evidenceLabel[s.content.evidence]}</summary><Evidence snapshot={s} />
     </details>)}
+    {missing > 0 && onMore && <button className="text-button load-older" disabled={loadingMore} onClick={onMore}>{loadingMore ? 'Cargando…' : 'Cargar versiones anteriores (' + missing + ' más)'}</button>}
   </details>;
 }
 export default function App() {
@@ -65,6 +67,7 @@ export default function App() {
   const [activeSection, setActiveSection] = useState<SectionId>('profile');
   const [identityOpen, setIdentityOpen] = useState(false);
   const [libraryStatus, setLibraryStatus] = useState<'all' | 'saved' | 'empty'>('all');
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const gate = useRef(new SelectionGuard());
   const listEpoch = useRef(0);
   const refreshList = async () => {
@@ -138,6 +141,33 @@ export default function App() {
       }
     } finally { if (gate.current.current(token)) setBusy(false); }
   }
+  async function loadOlder(section: SectionId) {
+    const current = person?.sections[section]; if (!person || !current?.length || loadingOlder) return;
+    const id = person.id; setLoadingOlder(true); setError('');
+    try {
+      const page = await getVersions(id, section, current[0].revision);
+      // Solo se agrega si sigue abierta la misma identidad y la sección no cambió mientras tanto.
+      setPerson(p => p && p.id === id && p.sections[section]?.[0]?.revision === current[0].revision
+        ? { ...p, sections: { ...p.sections, [section]: [...page.versions, ...(p.sections[section] ?? [])] } } : p);
+    } catch (e) { setError((e as Error).message); } finally { setLoadingOlder(false); }
+  }
+  async function forget() {
+    if (!person || busy) return;
+    if (!window.confirm('¿Quitar "' + person.identity.fullName + '" de tu biblioteca? Se borran tus preguntas privadas sobre esta persona. El informe público guardado no se elimina.')) return;
+    try {
+      await forgetPerson(person.id);
+      gate.current.select('forgotten'); setPerson(null); setSelectedId(''); setView('library'); setNotice('Identidad quitada de tu biblioteca.');
+      await refreshList();
+    } catch (e) { setError((e as Error).message); }
+  }
+  async function forgetAll() {
+    if (!window.confirm('¿Borrar todo tu historial en este navegador? Se eliminan tu biblioteca, tus preguntas privadas y tu sesión. No se puede deshacer.')) return;
+    try {
+      await forgetEverything();
+      gate.current.select('forgotten'); setPerson(null); setSelectedId(''); setPeople([]); setView('library'); setShowMethod(false);
+      setNotice('Tu historial y tu sesión fueron borrados.'); await refreshList();
+    } catch (e) { setError((e as Error).message); }
+  }
   const requested: SectionId[] = person ? SECTION_IDS.filter(s => BASE_SECTIONS.includes(s) || !!person.sections[s]?.length) : BASE_SECTIONS;
   const visiblePeople = people.filter(p => normalize([p.identity.fullName, p.identity.jurisdiction, p.identity.discriminator].join(' ')).includes(normalize(filter)) && (libraryStatus === 'all' || (libraryStatus === 'saved' ? !!p.updatedAt : !p.updatedAt)));
   const availableSections = SECTION_IDS.filter(s => BASE_SECTIONS.includes(s) || person?.sections[s] || person?.lastErrors[s]);
@@ -193,7 +223,8 @@ export default function App() {
           <p>Denuncia, investigación y sentencia son estados distintos. La evidencia insuficiente no demuestra integridad ni culpabilidad. Las versiones anteriores se conservan; los errores no reemplazan resultados válidos.</p>
           <p>Guardar una identidad y abrir datos guardados no consulta Gemini. Investigar envía a Google la identidad y, al actualizar, la versión anterior de la sección. Una pregunta envía su texto y su respuesta previa. No ingreses información sensible.</p>
           <p>El historial y las preguntas pertenecen a la sesión de este navegador; los informes de registros públicos se comparten como caché. La sesión no es una cuenta recuperable: no se sincroniza y se pierde al borrar la cookie.</p>
-          <p>Trayectoria: 30 días de vigencia. Situación judicial y preguntas: 1 día. Otras secciones: 7 días. No hay actualización periódica ni seguimiento automático de documentos nuevos; el proveedor puede volver a buscar toda una sección.</p>
+          <p>Trayectoria: 30 días de vigencia. Situación judicial y preguntas: 1 día. Otras secciones: 7 días. Si el servidor tiene activada la actualización automática, renueva en segundo plano las secciones vencidas de las identidades guardadas; no hace seguimiento de documentos nuevos y el proveedor puede volver a buscar toda una sección.</p>
+          <p>Tu historial privado se elimina solo al vencer tu sesión (90 días). Podés borrarlo antes: <button className="text-button" onClick={() => void forgetAll()}><Trash2 size={14} /> Borrar todo mi historial</button></p>
         </section>}
         {error && <div className="alert error" role="alert"><AlertCircle size={19} /><span>{error}</span></div>}
         {notice && <div className="alert notice" role="status">{notice}</div>}
@@ -214,7 +245,7 @@ export default function App() {
         {view === 'dossier' && <div className="reports" aria-busy={loading || busy}>
           {loading && <section className="card" role="status">Cargando el expediente guardado…</section>}
           {person && <>
-            <section className="person-header card"><div className="person-heading"><div><span className="eyebrow">IDENTIDAD SELECCIONADA</span><h2>{person.identity.fullName}</h2><p>{person.identity.discriminator}<br /><span className="muted">{person.identity.jurisdiction}</span></p></div><button className="secondary" onClick={downloadReport} disabled={!completedSections}><Download size={16} /> Descargar informe</button></div>
+            <section className="person-header card"><div className="person-heading"><div><span className="eyebrow">IDENTIDAD SELECCIONADA</span><h2>{person.identity.fullName}</h2><p>{person.identity.discriminator}<br /><span className="muted">{person.identity.jurisdiction}</span></p></div><div className="header-actions"><button className="secondary" onClick={downloadReport} disabled={!completedSections}><Download size={16} /> Descargar informe</button><button className="secondary" onClick={() => void forget()} disabled={busy}><Trash2 size={16} /> Quitar de mi biblioteca</button></div></div>
               <div className="record-summary"><span><strong>{completedSections}</strong> de {SECTION_IDS.length} secciones consultadas</span><span><strong>{sources.size}</strong> {sources.size === 1 ? 'fuente registrada' : 'fuentes registradas'}</span><span>Sin puntajes de integridad</span></div>
               <div className="actions"><button disabled={busy} onClick={() => void research(requested)}><RefreshCw size={16} /> Investigar / actualizar vencidas</button><button className="secondary" disabled={busy} onClick={() => void research(EXTRA_SECTIONS)}>Ampliar investigación</button><span className="muted">Estas acciones consultan al proveedor configurado.</span></div>
               {busy && <p role="status" className="muted">Consultando las secciones solicitadas. Podés abrir otra identidad sin mezclar resultados.</p>}
@@ -224,7 +255,7 @@ export default function App() {
               <section className="card section"><div className="section-title"><h2>{SECTION_LABELS[currentSection]}</h2><span className={'badge ' + person.freshness[currentSection]}>{activeSections.includes(currentSection) ? 'Actualizando…' : freshnessLabel[person.freshness[currentSection]]}</span></div>
                 {person.lastErrors[currentSection] && <p className="inline-error">Último intento ({date(person.lastErrors[currentSection]!.at)}): {person.lastErrors[currentSection]!.message}</p>}
                 {latest ? <Evidence snapshot={latest} /> : <div className="section-empty"><FileText size={24} /><h3>Esta sección todavía no fue consultada</h3><p>Iniciá su investigación para reunir evidencia y fuentes. La ausencia de datos no demuestra integridad ni culpabilidad.</p></div>}
-                <History versions={versions} /><button className="text-button refresh-section" disabled={busy} onClick={() => void research([currentSection], !!latest)}><RefreshCw size={15} /> {latest ? 'Reconsultar sección ahora (usa Gemini)' : 'Investigar esta sección'}</button>
+                <History versions={versions} total={person.historyTotals?.[currentSection]} onMore={() => void loadOlder(currentSection)} loadingMore={loadingOlder} /><button className="text-button refresh-section" disabled={busy} onClick={() => void research([currentSection], !!latest)}><RefreshCw size={15} /> {latest ? 'Reconsultar sección ahora (usa Gemini)' : 'Investigar esta sección'}</button>
               </section></div>}
             {reportTab === 'sources' && <section className="card source-register"><div className="section-title"><div><h2>Registro de fuentes</h2><p className="muted">Referencias únicas de las últimas versiones; su presencia no certifica el respaldo de cada afirmación.</p></div></div>{sources.size ? <div className="table-scroll"><table><thead><tr><th>Documento</th><th>Secciones</th><th>Procedencia</th></tr></thead><tbody>{[...sources.values()].map(source => <tr key={source.url}><td><a href={source.url} target="_blank" rel="noopener noreferrer">{source.title}</a><small>{new URL(source.url).hostname}</small></td><td>{source.sections.join(' · ')}</td><td>{source.grounded ? 'Devuelta por búsqueda' : 'Propuesta por el modelo; verificar'}</td></tr>)}</tbody></table></div> : <p className="muted">Todavía no hay fuentes guardadas. Investigá una sección del expediente.</p>}</section>}
             {reportTab === 'questions' && <section className="card"><div className="section-title"><div><h2>Preguntas sobre fuentes oficiales</h2><p className="muted">Son privadas para la sesión de este navegador y no se incluyen en la descarga del informe público.</p></div></div><form className="question-form" onSubmit={e => void ask(e)}><label htmlFor="question">Pregunta para {person.identity.fullName}</label><textarea id="question" required minLength={3} maxLength={1000} value={question} onChange={e => setQuestion(e.target.value)} placeholder="¿Qué documento oficial respalda este dato?" /><button disabled={busy || question.trim().length < 3}><Send size={16} /> Consultar / reutilizar respuesta</button></form>

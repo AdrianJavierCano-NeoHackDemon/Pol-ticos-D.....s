@@ -105,6 +105,8 @@ td button { white-space: nowrap; }
 .person-header p { font-size: .9375rem; color: #4a5a72; }
 .record-summary { display: flex; flex-wrap: wrap; gap: 23px; padding: 17px 0; margin-top: 20px; border-block: 1px solid #e6eaf1; color: #748096; font-size: .8125rem; }
 .record-summary strong { color: #364a6e; font-weight: 600; }
+.header-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.load-older { margin-top: 10px; }
 .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
 .actions .muted { flex-basis: 100%; font-size: .8125rem; margin-top: 3px; }
 .report-tabs { display: flex; gap: 22px; border-bottom: 1px solid #d9e0eb; overflow: auto; }
@@ -182,7 +184,8 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 15
   .form-footer { align-items: flex-start; flex-direction: column; }
   .form-footer button { width: 100%; }
   .record-summary { gap: 10px 20px; }
-  .person-heading>button { width: 100%; }
+  .person-heading>button, .header-actions { width: 100%; }
+  .header-actions>button { flex: 1 1 100%; }
   .person-header h2 { font-size: 1.5rem; }
   .report-tabs { gap: 20px; }
   .section-title { flex-wrap: wrap; }
