@@ -5,7 +5,7 @@ import {
 } from '../shared/contracts.js';
 import type { Store } from './storage.js';
 import { validateResult } from './evidence.js';
-import { diagnosticFrom } from './errors.js';
+import { diagnosticFrom, DEFERRABLE_CODES } from './errors.js';
 
 export interface ProviderRequest {
   identity: Identity; section?: SectionId; question?: string;
@@ -59,7 +59,9 @@ export class ResearchService {
     const updated: SectionId[] = [], reused: SectionId[] = [], errors: ResearchResult['errors'] = [];
     await Promise.all([...new Set(sections)].map(async section => {
       try {
-        await this.once(id + ':' + section, () => this.store.withLock(id + ':' + section, async () => {
+        // El proceso interno no comparte vuelo con visitantes: cada uno ve solo sus propios errores.
+        // El bloqueo del almacén sigue evitando consultas simultáneas de la misma sección.
+        await this.once((system ? 'system:' : '') + id + ':' + section, () => this.store.withLock(id + ':' + section, async () => {
           const current = await view();
           const changedWhileWaiting = current.sections[section]?.at(-1)?.revision !== initial.sections[section]?.at(-1)?.revision;
           if ((!force || changedWhileWaiting) && current.freshness[section] === 'fresh') { reused.push(section); return; }
@@ -73,6 +75,8 @@ export class ResearchService {
               (p.sections[section] ??= []).push(snapshot); delete p.lastErrors[section];
             });
           } catch (error) {
+            // Quedarse sin cupo en segundo plano no es un dato del informe público.
+            if (system && DEFERRABLE_CODES.has((error as { code?: string })?.code ?? '')) throw error;
             await this.store.update(id, p => { p.lastErrors[section] = {
               at: new Date(this.now()).toISOString(), message: publicError(error), diagnostic: diagnosticFrom(error),
             }; });

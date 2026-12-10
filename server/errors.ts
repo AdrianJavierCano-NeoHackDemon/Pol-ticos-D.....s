@@ -10,6 +10,8 @@ const codes = [
   'LIVE_CHECK_BLOCKED',
 ] as const;
 export type DiagnosticCode = typeof codes[number];
+/** Presupuesto, cola o cuota agotados: no dicen nada sobre la sección consultada. */
+export const DEFERRABLE_CODES: ReadonlySet<string> = new Set<DiagnosticCode>(['GEMINI_LOCAL_BUDGET', 'GEMINI_LOCAL_QUEUE', 'GEMINI_QUOTA']);
 export const TRANSPORT_CODES = [
   'ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT',
   'CERT_HAS_EXPIRED', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',

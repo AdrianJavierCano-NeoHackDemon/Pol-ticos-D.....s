@@ -139,10 +139,11 @@ export class FileStore implements Store {
       return db.people[id];
     });
   }
-  async update(id: string, change: (person: Person) => void): Promise<Person> {
+  async update(id: string, change: (person: Person) => void, owner?: string): Promise<Person> {
     return this.mutate(db => {
       const person = db.people[id];
       if (!person) throw new Error('Identidad no encontrada');
+      if (owner && !db.saved[owner]?.includes(id)) throw Object.assign(new Error('Identidad no encontrada'), { status: 404 });
       change(person); person.version++;
       return person;
     });

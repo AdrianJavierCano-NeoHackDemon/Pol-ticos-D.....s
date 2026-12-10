@@ -6,7 +6,7 @@ import { FileStore } from './store.js';
 import { ResearchService } from './research.js';
 import { GeminiProvider } from './gemini.js';
 import { createApp } from './app.js';
-import { BackgroundWorker } from './background.js';
+import { BackgroundWorker, backgroundSettings } from './background.js';
 
 const root = PROJECT_ROOT;
 const production = COMPILED_SERVER || process.env.NODE_ENV === 'production';
@@ -26,8 +26,8 @@ const service = new ResearchService(store, new GeminiProvider({
 }), () => Date.now(), maxCalls);
 // La retención corre siempre (solo PostgreSQL guarda tareas). La actualización automática gasta cuota: es opt-in.
 const refresh = process.env.BACKGROUND_REFRESH === 'true' && !!process.env.GEMINI_API_KEY && !!store.jobs;
-const worker = new BackgroundWorker(service, { refresh, batch: Number(process.env.BACKGROUND_BATCH || 5) });
-const intervalMs = Math.max(30, Number(process.env.BACKGROUND_INTERVAL_SECONDS || 300)) * 1000;
+const { batch, intervalMs } = backgroundSettings(process.env);
+const worker = new BackgroundWorker(service, { refresh, batch });
 const origins = process.env.APP_ORIGIN ? [process.env.APP_ORIGIN] : undefined;
 const app = createApp(service, {
   staticDir: production ? path.join(root, 'dist') : undefined,

@@ -3,11 +3,11 @@ import type { Identity, Person, PersonSummary, SectionId, Snapshot, VersionsPage
 export interface PurgeResult { sessions: number; savedPeople: number; questions: number; jobs: number }
 export interface ForgetResult { savedPeople: number; questions: number }
 export interface Job { id: string; personId: string; section: SectionId; attempts: number }
-export interface StaleQuery { nowIso: string; errorCutoffIso: string; promptVersion: string; model: string; limit: number }
+export interface StaleQuery { nowIso: string; errorCutoffIso: string; failedCutoffIso: string; promptVersion: string; model: string; limit: number }
 
 /** Cola duradera de tareas de actualización. Solo la implementa PostgreSQL. */
 export interface JobStore {
-  /** Secciones vencidas de identidades guardadas, las más guardadas primero, sin tarea activa ni error reciente. */
+  /** Secciones vencidas de identidades guardadas, las más guardadas primero, sin tarea activa, error reciente ni tarea fallida reciente. */
   staleSections(query: StaleQuery): Promise<{ personId: string; section: SectionId }[]>;
   enqueue(items: { personId: string; section: SectionId }[], nowIso: string): Promise<number>;
   /** Toma una tarea vencida o con lease expirado (proceso interrumpido) y cuenta el intento. */
@@ -25,6 +25,7 @@ export interface Store {
   summaries(owner: string): Promise<PersonSummary[]>;
   isSaved(id: string, owner: string): Promise<boolean>;
   create(identity: Identity, at: string, owner?: string): Promise<Person>;
+  /** Con `owner` es una escritura privada: falla si ese dueño ya no guarda la identidad. */
   update(id: string, change: (person: Person) => void, owner?: string): Promise<Person>;
   /** Versiones de una sección anteriores a `before` (o las últimas), en orden cronológico. */
   versions(id: string, section: SectionId, before: string | undefined, limit: number): Promise<VersionsPage>;

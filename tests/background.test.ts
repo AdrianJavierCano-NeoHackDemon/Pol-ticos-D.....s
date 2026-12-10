@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PostgresStore } from '../server/postgres.js';
 import { ResearchService, TTL_MS, type ProviderRequest } from '../server/research.js';
-import { BackgroundWorker } from '../server/background.js';
+import { BackgroundWorker, backgroundSettings, SYSTEM_OWNER } from '../server/background.js';
 import { PROMPT_VERSION } from '../shared/contracts.js';
 import { embeddedDatabase, FakeProvider, identity, otherIdentity, ownerA, ownerB } from './helpers.js';
 
@@ -61,7 +61,7 @@ test('cola duradera: encola vencidas por popularidad, reintenta con espera, resp
   assert.equal((await worker.tick()).enqueued, 0, 'nada vencido todavía');
 
   s.advance(TTL_MS.legal + 1);
-  const query = (limit: number) => ({ nowIso: new Date(s.clock()).toISOString(), errorCutoffIso: new Date(s.clock() - 60 * MINUTE).toISOString(), promptVersion: PROMPT_VERSION, model: s.provider.model, limit });
+  const query = (limit: number) => ({ nowIso: new Date(s.clock()).toISOString(), errorCutoffIso: new Date(s.clock() - 60 * MINUTE).toISOString(), failedCutoffIso: new Date(s.clock() - DAY).toISOString(), promptVersion: PROMPT_VERSION, model: s.provider.model, limit });
   assert.deepEqual(await s.store.jobs.staleSections(query(1)), [{ personId: popular.id, section: 'legal' }], 'primero la más guardada; la trayectoria sigue vigente');
   const before = s.provider.calls.length;
   const run = await worker.tick();
@@ -92,8 +92,8 @@ test('cola duradera: encola vencidas por popularidad, reintenta con espera, resp
   // Enfriamiento: una sección con error reciente no se vuelve a encolar enseguida.
   s.advance(MINUTE);
   assert.equal((await worker.tick()).enqueued, 0);
-  s.advance(61 * MINUTE); s.provider.code = undefined;
-  assert.equal((await worker.tick()).done, 2, 'pasado el enfriamiento se reintenta y se recupera');
+  s.advance(DAY); s.provider.code = undefined;
+  assert.equal((await worker.tick()).done, 2, 'pasado el enfriamiento de un día se reintenta y se recupera');
 
   // Cuota agotada: se difiere sin consumir intentos y corta el ciclo.
   s.advance(TTL_MS.legal + 1); s.provider.code = 'GEMINI_QUOTA';
@@ -153,7 +153,7 @@ test('borrado y retención: quitar una identidad, borrar todo, orfandad y sesion
 
   // Sin guardados, una identidad deja de actualizarse en segundo plano.
   s.advance(TTL_MS.legal + 1);
-  const stale = () => s.store.jobs.staleSections({ nowIso: new Date(s.clock()).toISOString(), errorCutoffIso: new Date(s.clock() - 3600000).toISOString(), promptVersion: PROMPT_VERSION, model: s.provider.model, limit: 10 });
+  const stale = () => s.store.jobs.staleSections({ nowIso: new Date(s.clock()).toISOString(), errorCutoffIso: new Date(s.clock() - 3600000).toISOString(), failedCutoffIso: new Date(s.clock() - DAY).toISOString(), promptVersion: PROMPT_VERSION, model: s.provider.model, limit: 10 });
   assert.equal((await stale()).length, 1);
   await s.service.forget(person.id, b.owner);
   assert.equal((await stale()).length, 0);
@@ -178,4 +178,112 @@ test('borrado y retención: quitar una identidad, borrar todo, orfandad y sesion
   assert.deepEqual(purged, { sessions: 3, savedPeople: 1, questions: 1, jobs: 1 });
   for (const table of ['saved_people', 'questions', 'question_versions']) assert.equal((await s.store.pool.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n, 0, table);
   assert.equal((await s.store.pool.query('SELECT count(*)::int AS n FROM section_versions')).rows[0].n > 0, true, 'el informe público no se borra');
+});
+
+/** Proveedor que se detiene hasta que el test lo libera, para borrar datos con una consulta en curso. */
+class GatedProvider extends CodedProvider {
+  private gate?: Promise<void>;
+  private entered?: () => void;
+  failOnce?: string;
+  hold() {
+    let release!: () => void;
+    this.gate = new Promise<void>(resolve => { release = resolve; });
+    const started = new Promise<void>(resolve => { this.entered = resolve; });
+    return { started, release: () => { this.gate = undefined; release(); } };
+  }
+  async research(request: ProviderRequest) {
+    const gate = this.gate;
+    if (gate) { this.entered?.(); await gate; }
+    if (this.failOnce) {
+      const code = this.failOnce; this.failOnce = undefined;
+      throw Object.assign(new Error('fallo simulado'), { code });
+    }
+    return super.research(request);
+  }
+}
+const privateRows = async (store: PostgresStore) => {
+  let total = 0;
+  for (const table of ['questions', 'question_versions', 'question_errors'])
+    total += (await store.pool.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n;
+  return total;
+};
+
+test('una pregunta en curso no revive datos ya borrados', { timeout: 120000 }, async t => {
+  const s = await setup(t, 'inflight-');
+  const provider = new GatedProvider(), service = new ResearchService(s.store, provider, s.clock);
+  for (const code of [undefined, 'GEMINI_SERVER']) {
+    const session = await s.store.session();
+    const person = await service.create(identity, session.owner);
+    provider.code = code;
+    const held = provider.hold();
+    const asking = service.ask(person.id, 'Pregunta privada en curso', false, session.owner);
+    const rejected = assert.rejects(asking, /no encontrada/);
+    await held.started;
+    await service.forgetAll(session.owner);
+    held.release();
+    await rejected;
+    assert.equal(await privateRows(s.store), 0, code ? 'ni siquiera el error' : 'ni la respuesta');
+  }
+});
+
+test('las tareas pendientes de una identidad que nadie guarda no se ejecutan', { timeout: 120000 }, async t => {
+  const s = await setup(t, 'orphan-');
+  const person = await s.service.create(identity, ownerA);
+  await s.service.research(person.id, ['legal'], false, ownerA);
+  await s.store.jobs.enqueue([{ personId: person.id, section: 'legal' }], new Date(s.clock()).toISOString());
+  await s.service.forget(person.id, ownerA);
+  s.advance(TTL_MS.legal + 1);
+  const before = s.provider.calls.length;
+  const run = await new BackgroundWorker(s.service, { refresh: true }).runDue();
+  assert.equal(s.provider.calls.length, before, 'no se envía la identidad al proveedor');
+  assert.equal(run.done, 0);
+  assert.equal((await s.jobs()).length, 0);
+});
+
+test('una sección que agotó sus intentos no se reencola cada hora', { timeout: 120000 }, async t => {
+  const s = await setup(t, 'broken-');
+  const person = await s.service.create(identity, ownerA);
+  await s.service.research(person.id, ['legal'], false, ownerA);
+  const worker = new BackgroundWorker(s.service, { refresh: true, maxAttempts: 1 });
+  s.advance(TTL_MS.legal + 1); s.provider.code = 'EVIDENCE_IDENTITY';
+  assert.equal((await worker.tick()).failed, 1);
+  const calls = s.provider.calls.length;
+  for (let hour = 0; hour < 5; hour++) { s.advance(61 * MINUTE); assert.equal((await worker.tick()).enqueued, 0); }
+  assert.equal(s.provider.calls.length, calls, 'sin llamadas nuevas dentro del día');
+  s.advance(DAY);
+  assert.equal((await worker.tick()).enqueued, 1, 'pasado un día se vuelve a probar');
+});
+
+test('quedarse sin cupo en segundo plano no ensucia el informe público', { timeout: 120000 }, async t => {
+  const s = await setup(t, 'public-');
+  const person = await s.service.create(identity, ownerA);
+  await s.service.research(person.id, ['legal'], false, ownerA);
+  const worker = new BackgroundWorker(s.service, { refresh: true });
+  s.advance(TTL_MS.legal + 1); s.provider.code = 'GEMINI_LOCAL_BUDGET';
+  assert.equal((await worker.tick()).deferred, 1);
+  assert.deepEqual((await s.service.view(person.id, ownerA)).lastErrors, {});
+});
+
+test('un visitante no hereda el fallo de la actualización en segundo plano', { timeout: 120000 }, async t => {
+  const s = await setup(t, 'flight-');
+  const provider = new GatedProvider(), service = new ResearchService(s.store, provider, s.clock);
+  const person = await service.create(identity, ownerA);
+  provider.failOnce = 'GEMINI_QUOTA'; // falla solo la primera llamada: la del sistema
+  const held = provider.hold();
+  const background = service.research(person.id, ['legal'], false, SYSTEM_OWNER, true);
+  await held.started;
+  const visitor = service.research(person.id, ['legal'], false, ownerA);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  held.release();
+  assert.equal((await background).errors.length, 1);
+  assert.deepEqual((await visitor).errors, []);
+});
+
+test('la configuración del segundo plano se valida al arrancar', () => {
+  assert.deepEqual(backgroundSettings({}), { batch: 5, intervalMs: 300000 });
+  assert.deepEqual(backgroundSettings({ BACKGROUND_BATCH: '3', BACKGROUND_INTERVAL_SECONDS: '10' }), { batch: 3, intervalMs: 30000 });
+  for (const value of ['5m', '-1', '0', '1.5', '999999999'])
+    assert.throws(() => backgroundSettings({ BACKGROUND_INTERVAL_SECONDS: value }), /BACKGROUND_INTERVAL_SECONDS/, value);
+  for (const value of ['abc', '0', '-2', '2.5', '1000'])
+    assert.throws(() => backgroundSettings({ BACKGROUND_BATCH: value }), /BACKGROUND_BATCH/, value);
 });

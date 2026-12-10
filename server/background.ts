@@ -1,14 +1,26 @@
 import { PROMPT_VERSION, type SectionId } from '../shared/contracts.js';
 import type { ResearchService } from './research.js';
 import type { PurgeResult } from './storage.js';
+import { DEFERRABLE_CODES } from './errors.js';
 
 /** Dueño interno de las llamadas en segundo plano: comparte el tope por dueño del presupuesto horario. */
 export const SYSTEM_OWNER = '00000000-0000-4000-8000-000000000000';
 const HOUR = 3600000;
 // Errores sin sentido reintentar: la configuración debe corregirse primero.
 const PERMANENT = new Set(['MISSING_KEY', 'GEMINI_AUTH', 'GEMINI_ACCESS', 'GEMINI_MODEL', 'GEMINI_REQUEST']);
-// Presupuesto o cuota agotados: se difiere sin gastar uno de los intentos.
-const DEFERRED = new Set(['GEMINI_LOCAL_BUDGET', 'GEMINI_LOCAL_QUEUE', 'GEMINI_QUOTA']);
+
+function integerSetting(env: Record<string, string | undefined>, name: string, fallback: number, max: number) {
+  const value = Number(env[name] || fallback);
+  if (!Number.isInteger(value) || value < 1 || value > max) throw new Error(name + ' debe ser un entero entre 1 y ' + max);
+  return value;
+}
+/** Valida la configuración al arrancar. Un intervalo no numérico haría correr el ciclo sin pausa. */
+export function backgroundSettings(env: Record<string, string | undefined>) {
+  return {
+    batch: integerSetting(env, 'BACKGROUND_BATCH', 5, 100),
+    intervalMs: Math.max(30, integerSetting(env, 'BACKGROUND_INTERVAL_SECONDS', 300, 86400)) * 1000,
+  };
+}
 
 export interface BackgroundOptions {
   /** Actualizar secciones vencidas. La retención corre siempre. */
@@ -19,6 +31,8 @@ export interface BackgroundOptions {
   leaseMs?: number;
   /** Una sección que falló no se vuelve a encolar durante este tiempo. */
   errorCooldownMs?: number;
+  /** Espera tras una tarea dada por fallida, para que una sección rota no consuma cuota sin fin. */
+  failedCooldownMs?: number;
   deferMs?: number;
   purgeEveryMs?: number;
 }
@@ -32,7 +46,7 @@ export class BackgroundWorker {
   private lastPurge = -Infinity;
   private readonly o: Required<BackgroundOptions>;
   constructor(private service: ResearchService, options: BackgroundOptions = {}) {
-    this.o = { refresh: false, batch: 5, maxAttempts: 5, leaseMs: 5 * 60000, errorCooldownMs: HOUR, deferMs: 15 * 60000, purgeEveryMs: 24 * HOUR, ...options };
+    this.o = { refresh: false, batch: 5, maxAttempts: 5, leaseMs: 5 * 60000, errorCooldownMs: HOUR, failedCooldownMs: 24 * HOUR, deferMs: 15 * 60000, purgeEveryMs: 24 * HOUR, ...options };
   }
   private get iso() { return new Date(this.service.now()).toISOString(); }
   /** Espera exponencial: 2, 4, 8… minutos, con tope de una hora. */
@@ -43,6 +57,7 @@ export class BackgroundWorker {
     const now = this.service.now();
     const stale = await jobs.staleSections({
       nowIso: new Date(now).toISOString(), errorCutoffIso: new Date(now - this.o.errorCooldownMs).toISOString(),
+      failedCutoffIso: new Date(now - this.o.failedCooldownMs).toISOString(),
       promptVersion: PROMPT_VERSION, model: this.service.provider.model, limit: this.o.batch,
     });
     return jobs.enqueue(stale, new Date(now).toISOString());
@@ -63,7 +78,7 @@ export class BackgroundWorker {
       } catch (error) { failure = { message: error instanceof Error ? error.message : 'Error desconocido' }; }
       if (!failure) { await jobs.complete(job.id, this.iso); result.done++; }
       else if (failure.code && PERMANENT.has(failure.code)) { await jobs.fail(job.id, failure.message, this.iso); result.failed++; }
-      else if (failure.code && DEFERRED.has(failure.code)) {
+      else if (failure.code && DEFERRABLE_CODES.has(failure.code)) {
         await jobs.retry(job.id, new Date(this.service.now() + this.o.deferMs).toISOString(), false, failure.message, this.iso); result.deferred++;
         break; // sin presupuesto: no tiene sentido seguir en este ciclo
       } else if (job.attempts >= this.o.maxAttempts) { await jobs.fail(job.id, failure.message, this.iso); result.failed++; }

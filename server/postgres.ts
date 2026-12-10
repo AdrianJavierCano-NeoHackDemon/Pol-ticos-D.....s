@@ -108,6 +108,10 @@ export class PostgresStore implements Store {
     try {
       await client.query('BEGIN');
       await client.query('SELECT id FROM people WHERE id=$1 FOR UPDATE', [id]);
+      // Escritura privada: si la identidad ya se borró no se escribe nada. El bloqueo de fila hace
+      // esperar a un borrado simultáneo hasta el COMMIT.
+      if (owner && !(await client.query('SELECT 1 FROM saved_people WHERE owner_id=$1 AND person_id=$2 FOR SHARE', [owner, id])).rowCount)
+        throw Object.assign(new Error('Identidad no encontrada'), { status: 404 });
       const person = await this.read(client, id, owner, 1);
       if (!person) throw new Error('Identidad no encontrada');
       delete person.historyTotals;
@@ -198,10 +202,11 @@ export class PostgresStore implements Store {
   private async removeOwners(client: Pick<PoolClient, 'query'>, owners: string[], personId?: string): Promise<ForgetResult> {
     const scope = personId ? 'owner_id = ANY($1::uuid[]) AND person_id=$2' : 'owner_id = ANY($1::uuid[])';
     const args = personId ? [owners, personId] : [owners];
+    // Primero el vínculo: espera a una escritura en curso, y lo que ella haya guardado se borra después.
+    const saved = await client.query('DELETE FROM saved_people WHERE ' + scope, args);
     await client.query('DELETE FROM question_versions WHERE ' + scope, args);
     await client.query('DELETE FROM question_errors WHERE ' + scope, args);
     const questions = await client.query('DELETE FROM questions WHERE ' + scope, args);
-    const saved = await client.query('DELETE FROM saved_people WHERE ' + scope, args);
     return { savedPeople: saved.rowCount ?? 0, questions: questions.rowCount ?? 0 };
   }
   async deleteOwnerData(owner: string, personId?: string): Promise<ForgetResult> {
@@ -238,9 +243,11 @@ export class PostgresStore implements Store {
                         AND (e.error->>'at')::timestamptz > $2::timestamptz)
         AND NOT EXISTS (SELECT 1 FROM research_jobs j WHERE j.person_id=latest.person_id AND j.section=latest.section
                         AND j.status IN ('pending','running'))
+        AND NOT EXISTS (SELECT 1 FROM research_jobs f WHERE f.person_id=latest.person_id AND f.section=latest.section
+                        AND f.status='failed' AND f.updated_at > $6::timestamptz)
       GROUP BY latest.person_id, latest.section
       ORDER BY count(*) DESC, latest.person_id, latest.section
-      LIMIT $5::int`, [query.nowIso, query.errorCutoffIso, query.promptVersion, query.model, query.limit]))
+      LIMIT $5::int`, [query.nowIso, query.errorCutoffIso, query.promptVersion, query.model, query.limit, query.failedCutoffIso]))
       .rows.map(row => ({ personId: row.person_id as string, section: row.section as SectionId })),
     enqueue: async (items, nowIso) => {
       if (!items.length) return 0;
@@ -252,6 +259,10 @@ export class PostgresStore implements Store {
       return result.rowCount ?? 0;
     },
     claim: async (nowIso, leaseMs): Promise<Job | undefined> => {
+      // Si ya nadie guarda la identidad, la tarea se descarta: no se vuelve a consultar al proveedor.
+      await this.pool.query(`DELETE FROM research_jobs j
+        WHERE (j.status='pending' OR (j.status='running' AND j.lease_expires_at <= $1::timestamptz))
+          AND NOT EXISTS (SELECT 1 FROM saved_people s WHERE s.person_id=j.person_id)`, [nowIso]);
       // Una sola sentencia con SKIP LOCKED: varias instancias nunca toman la misma tarea.
       const row = (await this.pool.query(`
         UPDATE research_jobs SET status='running', attempts=attempts+1, updated_at=$1::timestamptz,
