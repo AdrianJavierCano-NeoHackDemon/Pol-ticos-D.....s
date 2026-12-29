@@ -36,7 +36,7 @@ test('UI de encuestas: crear, votar, ver resultados, encuestas publicadas, veda 
   await poll.getByRole('button', { name: 'Votar' }).click(); await poll.getByText('Ya votaste').waitFor(); await poll.getByText('a partir de 10 votos', { exact: false }).waitFor();
   const polls = new PollService(store), [saved] = await store.polls.list();
   for (let i = 0; i < 23; i++) await polls.vote(saved.id, saved.options[i % 5 < 2 ? 0 : i % 5 < 4 ? 1 : 2].id, randomUUID());
-  await nav('Ayuda'); await nav('Encuestas'); await poll.getByText('24 votos', { exact: false }).waitFor(); await poll.getByText('(11)').waitFor(); await shot('encuesta-resultados.png');
+  await nav('Ayuda'); await nav('Encuestas'); await poll.getByText('20 votos contados', { exact: false }).waitFor(); await poll.getByText('(9)').waitFor(); await shot('encuesta-resultados.png');
   await page.setViewportSize({ width: 390, height: 844 }); await fits('encuestas sin desborde'); await shot('encuesta-movil.png'); await page.getByText('Crear una encuesta').click(); await fits('formulario sin desborde'); await page.setViewportSize({ width: 1280, height: 900 });
   await nav('Mis personas'); await page.getByLabel('Nombre completo').fill('Alba Ficticia'); await page.getByLabel('Cargo y período').fill('Candidatura ficticia 2027'); await page.getByRole('button', { name: 'Continuar' }).click();
   await page.getByRole('button', { name: 'Investigar', exact: true }).click(); await page.getByRole('button', { name: 'Sumar vínculos', exact: false }).click();
@@ -44,7 +44,7 @@ test('UI de encuestas: crear, votar, ver resultados, encuestas publicadas, veda 
   await page.getByText('Consultora Ficticia').waitFor(); await page.getByText('± 2,8 puntos').waitFor(); await page.getByText('Ficha incompleta', { exact: false }).waitFor(); await shot('encuesta-publicada.png');
   await page.setViewportSize({ width: 390, height: 844 }); await fits('encuesta publicada sin desborde'); await page.setViewportSize({ width: 1280, height: 900 });
   await nav('Encuestas'); await page.getByText('Fechas de elecciones (0)').click(); await page.getByLabel('Elección', { exact: true }).fill('Elección ficticia'); await page.getByLabel('Fecha', { exact: true }).fill(inDays(4)); await page.getByRole('button', { name: 'Cargar fecha' }).click();
-  await page.getByText('Veda electoral (Elección ficticia).').waitFor(); await page.getByText('21:00', { exact: false }).waitFor(); assert.equal(await poll.getByText('(11)').count(), 0); await shot('encuesta-veda.png');
+  await page.getByText('Veda electoral (Elección ficticia).').waitFor(); await page.getByText('21:00', { exact: false }).waitFor(); assert.equal(await poll.getByText('(9)').count(), 0); await shot('encuesta-veda.png');
   await nav('Mis personas'); await page.locator('.person-row').click(); await page.locator('.section-index').getByRole('button', { name: 'Encuestas y sondeos' }).click();
   await page.getByText('Veda electoral (Elección ficticia).').waitFor(); assert.equal(await page.getByText('Consultora Ficticia').count(), 0);
   assert.deepEqual(errors, []);

@@ -1,9 +1,12 @@
 import { z } from 'zod';
+import { plainText } from './contracts.js';
 
-/** Con menos votos no se muestran resultados: en un grupo chico permitirían deducir qué votó alguien. */
-export const MIN_VOTES = 10;
+/** Los resultados avanzan de a tandas: verlos cambiar voto a voto permitiría deducir qué eligió alguien. */
+export const BATCH = 10;
+/** Al cerrar se suma la última tanda incompleta solo si tiene al menos estos votos. */
+export const MIN_LAST_BATCH = 5;
 export const MAX_OPTIONS = 10;
-const text = (min: number, max: number) => z.string().trim().min(min).max(max);
+const text = plainText;
 const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v => { const d = new Date(v + 'T00:00:00Z'); return !Number.isNaN(+d) && d.toISOString().startsWith(v); });
 export const newPollSchema = z.object({
   office: text(3, 120), jurisdiction: text(3, 120), closesOn: dateSchema,
@@ -14,10 +17,10 @@ export const voteSchema = z.object({ option: z.string().uuid() }).strict();
 export const newElectionSchema = z.object({ name: text(3, 120), date: dateSchema }).strict();
 export interface Election { id: string; name: string; date: string }
 
-export interface StoredPoll { id: string; office: string; jurisdiction: string; createdAt: string; closesAt: string; options: { id: string; name: string; party: string | null; votes: number }[] }
+export interface StoredPoll { id: string; office: string; jurisdiction: string; createdAt: string; closesAt: string; options: { id: string; name: string; party: string | null; votes: number; /** Votos hasta la última tanda completa. */ shown: number }[] }
 export interface PollView {
-  id: string; office: string; jurisdiction: string; closesAt: string; open: boolean; voted: boolean; total: number;
-  /** `votes` es nulo hasta votar o cerrar, con menos de MIN_VOTES o durante la veda. */
+  id: string; office: string; jurisdiction: string; closesAt: string; open: boolean; voted: boolean; /** Votos ya publicados, nunca el total exacto en curso. */ total: number;
+  /** `votes` es nulo hasta votar o cerrar, sin una tanda completa o durante la veda. */
   options: { id: string; name: string; party: string | null; votes: number | null }[];
 }
 export interface Blackout { election: string; until: string }

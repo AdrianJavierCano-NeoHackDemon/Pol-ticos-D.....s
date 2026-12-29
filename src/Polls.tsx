@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import type { PublishedPoll } from '../shared/contracts';
-import { MAX_OPTIONS, MIN_VOTES, type Blackout, type NewPoll, type PollsPage, type PollView } from '../shared/polls';
+import { BATCH, MAX_OPTIONS, type Blackout, type NewPoll, type PollsPage, type PollView } from '../shared/polls';
 import { addElection, castVote, closePoll, createPoll, deletePoll, getPolls, removeElection } from './services/geminiService';
 import { date, day, plainDate } from './format';
 
@@ -31,7 +31,7 @@ function Poll({ poll, blackout, admin, act }: { poll: PollView; blackout: boolea
   const [choice, setChoice] = useState('');
   const voting = poll.open && !poll.voted && !blackout, shown = poll.options.every(o => o.votes !== null);
   return <article className="panel poll" aria-label={poll.office}><h2>{poll.office}</h2>
-    <p className="muted">{poll.jurisdiction} · {poll.open ? 'Cierra el ' + day(poll.closesAt) : 'Cerró el ' + day(poll.closesAt)} · {poll.total === 1 ? '1 voto' : poll.total + ' votos'}</p>
+    <p className="muted">{poll.jurisdiction} · {poll.open ? 'Cierra el ' + day(poll.closesAt) : 'Cerró el ' + day(poll.closesAt)} · {poll.total ? poll.total + ' votos contados' : 'Menos de ' + BATCH + ' votos'}</p>
     {voting ? <form onSubmit={e => { e.preventDefault(); void act(() => castVote(poll.id, choice), 'Tu voto quedó registrado.'); }}>
       <fieldset className="picker"><legend>Si la elección fuera hoy, ¿a quién votarías?</legend>
         {poll.options.map(o => <label key={o.id}><input type="radio" name={poll.id} required value={o.id} checked={choice === o.id} onChange={() => setChoice(o.id)} /><span><strong>{o.name}</strong>{o.party && <small>{o.party}</small>}</span></label>)}
@@ -39,8 +39,8 @@ function Poll({ poll, blackout, admin, act }: { poll: PollView; blackout: boolea
       <div className="form-footer"><button disabled={!choice}>Votar</button><span className="muted">Un voto por cuenta. No se puede cambiar y no guardamos a quién elegiste.</span></div>
     </form> : <>
       {poll.voted && <p>Ya votaste en esta encuesta.</p>}
-      {shown ? <Bars items={poll.options.map(o => ({ name: o.name, note: o.party, percent: o.votes! / poll.total * 100, detail: '(' + o.votes + ')' }))} />
-        : <><p>{poll.options.map(o => o.name).join(', ')}</p>{!blackout && <p className="muted">{poll.open || poll.total >= MIN_VOTES ? 'Los resultados aparecen a partir de ' + MIN_VOTES + ' votos.' : 'Cerró con menos de ' + MIN_VOTES + ' votos: no mostramos el resultado para cuidar el secreto del voto.'}</p>}</>}
+      {shown ? <><Bars items={poll.options.map(o => ({ name: o.name, note: o.party, percent: o.votes! / poll.total * 100, detail: '(' + o.votes + ')' }))} /><p className="muted">{poll.open ? 'Se actualiza cada ' + BATCH + ' votos, para cuidar el secreto.' : 'Pueden faltar hasta cuatro votos finales, para cuidar el secreto.'}</p></>
+        : <><p>{poll.options.map(o => o.name).join(', ')}</p>{!blackout && <p className="muted">{poll.open || poll.total ? 'Los resultados aparecen a partir de ' + BATCH + ' votos.' : 'Cerró con menos de ' + BATCH + ' votos: no mostramos el resultado para cuidar el secreto del voto.'}</p>}</>}
     </>}
     {admin && <div className="cell-actions">{poll.open && <button className="secondary" onClick={() => { if (window.confirm('¿Cerrar la votación ahora? No se puede volver a abrir.')) void act(() => closePoll(poll.id), 'Encuesta cerrada.'); }}>Cerrar votación</button>}
       <button className="danger" onClick={() => { if (window.confirm('¿Borrar esta encuesta y todos sus votos? No se puede deshacer.')) void act(() => deletePoll(poll.id), 'Encuesta borrada.'); }}><Trash2 size={16} aria-hidden="true" /> Borrar</button></div>}

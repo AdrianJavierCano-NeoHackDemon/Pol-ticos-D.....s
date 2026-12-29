@@ -4,6 +4,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { PROJECT_ROOT } from './paths.js';
 import { identitySchema, SECTION_IDS, type Identity, type Person, type SectionId, type Snapshot, type VersionsPage } from '../shared/contracts.js';
+import { BATCH } from '../shared/polls.js';
 import { identityId } from './store.js';
 import { SYSTEM_OWNER } from './storage.js';
 import type { Account } from './google.js';
@@ -332,7 +333,7 @@ export class PostgresStore implements Store {
   readonly polls: PollStore = {
     list: async () => (await this.pool.query(`
       SELECT p.id, p.office, p.jurisdiction, p.created_at, p.closes_at,
-        json_agg(json_build_object('id',o.id,'name',o.name,'party',o.party,'votes',o.votes) ORDER BY o.position) AS options
+        json_agg(json_build_object('id',o.id,'name',o.name,'party',o.party,'votes',o.votes,'shown',o.shown) ORDER BY o.position) AS options
       FROM polls p JOIN poll_options o ON o.poll_id=p.id GROUP BY p.id ORDER BY p.created_at DESC, p.id`)).rows
       .map(r => ({ id: r.id, office: r.office, jurisdiction: r.jurisdiction, createdAt: r.created_at.toISOString(), closesAt: r.closes_at.toISOString(), options: r.options })),
     create: async poll => { await this.pool.query(`
@@ -352,6 +353,7 @@ export class PostgresStore implements Store {
         let result: 'ok' | 'already' | 'closed' | 'missing' = !poll ? 'missing' : !poll.open ? 'closed' : 'ok';
         if (result === 'ok' && !(await client.query('INSERT INTO poll_voters(mark,poll_id) VALUES($1,$2) ON CONFLICT DO NOTHING', [mark, id])).rowCount) result = 'already';
         if (result === 'ok' && !(await client.query('UPDATE poll_options SET votes=votes+1 WHERE id=$1 AND poll_id=$2', [option, id])).rowCount) result = 'missing';
+        if (result === 'ok') await client.query('UPDATE poll_options SET shown=votes WHERE poll_id=$1 AND (SELECT sum(votes) FROM poll_options WHERE poll_id=$1) % $2 = 0', [id, BATCH]);
         await client.query(result === 'ok' ? 'COMMIT' : 'ROLLBACK'); return result;
       } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
     },

@@ -4,7 +4,7 @@ import { randomUUID, createHash, randomBytes } from 'node:crypto';
 import { identitySchema, normalize, type Identity, type Person, type SectionId, type VersionsPage } from '../shared/contracts.js';
 
 import type { Account } from './google.js';
-import type { Election, StoredPoll } from '../shared/polls.js';
+import { BATCH, type Election, type StoredPoll } from '../shared/polls.js';
 import type { CallBudget, ForgetResult, PollStore, PurgeResult, Store } from './storage.js';
 interface Database { schemaVersion: 1; people: Record<string, Person>; saved: Record<string, string[]>; sessions: Record<string, { owner: string; expiresAt: number }>; accounts: Record<string, { email: string }>;
   polls: StoredPoll[]; voters: Record<string, string>; elections: Election[] }
@@ -207,7 +207,9 @@ export class FileStore implements Store {
       if (!poll || !chosen) return 'missing';
       if (poll.closesAt <= nowIso) return 'closed';
       if (mark in db.voters) return 'already';
-      db.voters[mark] = id; chosen.votes++; return 'ok';
+      db.voters[mark] = id; chosen.votes++;
+      if (poll.options.reduce((sum, o) => sum + o.votes, 0) % BATCH === 0) for (const o of poll.options) o.shown = o.votes;
+      return 'ok';
     }),
     elections: async () => structuredClone(this.db.elections).sort((a, b) => a.date.localeCompare(b.date)),
     addElection: election => this.mutate(db => { db.elections.push(election); }),

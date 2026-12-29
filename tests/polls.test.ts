@@ -11,7 +11,7 @@ import { FileStore } from '../server/store.js';
 import { ResearchService } from '../server/research.js';
 import { BackgroundWorker } from '../server/background.js';
 import { compare, measure } from '../shared/meter.js';
-import { blackout, MIN_VOTES } from '../shared/polls.js';
+import { blackout, BATCH } from '../shared/polls.js';
 import type { Store } from '../server/storage.js';
 import { embeddedDatabase, FakeProvider, identity, ownerA, source, validResult } from './helpers.js';
 
@@ -23,7 +23,7 @@ const fileStore = async (t: TestContext) => {
   const store = await FileStore.open(await mkdtemp(path.resolve('.test-data/polls-'))); t.after(() => store.close()); return store;
 };
 async function scenario(store: Store) {
-  let now = NOW; const polls = new PollService(store, () => now), voters = Array.from({ length: MIN_VOTES + 1 }, () => randomUUID());
+  let now = NOW; const polls = new PollService(store, () => now), voters = Array.from({ length: BATCH + 1 }, () => randomUUID());
   const page = async (owner = voters[0]) => (await polls.page(owner, false)).polls[0];
   await polls.create(input);
   const first = await page(), alba = first.options.find(o => o.name === 'Alba Ficticia')!.id, bruno = first.options.find(o => o.name !== 'Alba Ficticia')!.id;
@@ -32,26 +32,35 @@ async function scenario(store: Store) {
   assert.equal((await page()).voted, false, 'una opción inválida no consume el voto');
   // Votos simultáneos de la misma cuenta: entra uno solo.
   const twice = await Promise.allSettled([1, 2, 3, 4].map(() => polls.vote(first.id, alba, voters[0])));
-  assert.equal(twice.filter(r => r.status === 'fulfilled').length, 1); assert.equal((await page()).total, 1);
-  await Promise.all(voters.slice(1, MIN_VOTES - 1).map(v => polls.vote(first.id, alba, v)));
-  assert.equal((await page()).total, MIN_VOTES - 1); assert.equal((await page()).options[0].votes, null, 'con pocos votos no hay resultado');
-  await polls.vote(first.id, bruno, voters[MIN_VOTES - 1]);
-  assert.deepEqual((await page()).options.map(o => [o.name, o.votes]), [['Alba Ficticia', MIN_VOTES - 1], ['Bruno Ficticio', 1]]);
-  assert.equal((await page(voters[MIN_VOTES])).options[0].votes, null, 'quien no votó no ve el resultado mientras está abierta');
+  assert.equal(twice.filter(r => r.status === 'fulfilled').length, 1); assert.equal((await page()).voted, true);
+  await Promise.all(voters.slice(1, BATCH - 1).map(v => polls.vote(first.id, alba, v)));
+  assert.equal((await page()).total, 0); assert.equal((await page()).options[0].votes, null, 'con pocos votos no hay resultado');
+  await polls.vote(first.id, bruno, voters[BATCH - 1]);
+  assert.deepEqual((await page()).options.map(o => [o.name, o.votes]), [['Alba Ficticia', BATCH - 1], ['Bruno Ficticio', 1]]);
+  assert.equal((await page(voters[BATCH])).options[0].votes, null, 'quien no votó no ve el resultado mientras está abierta');
   // Borrar la cuenta no devuelve el voto.
   await store.deleteOwnerData(voters[0]); await assert.rejects(polls.vote(first.id, alba, voters[0]), { status: 409 });
   // Veda: ni resultados ni votos; después vuelve todo.
   await polls.addElection({ name: 'Elección ficticia', date: '2026-11-08' });
   assert.equal((await polls.page(voters[0], false)).blackout?.election, 'Elección ficticia'); assert.equal((await page()).options[0].votes, null);
-  await assert.rejects(polls.vote(first.id, alba, voters[MIN_VOTES]), { status: 409 });
+  await assert.rejects(polls.vote(first.id, alba, voters[BATCH]), { status: 409 });
   assert.equal((await polls.page(voters[0], false)).elections.length, 0); const [election] = (await polls.page(voters[0], true)).elections;
-  now = Date.parse('2026-11-09T00:00:01Z'); assert.equal((await page()).options[0].votes, MIN_VOTES - 1);
+  now = Date.parse('2026-11-09T00:00:01Z'); assert.equal((await page()).options[0].votes, BATCH - 1);
   await polls.removeElection(election.id); await assert.rejects(polls.removeElection(election.id), { status: 404 });
-  now = Date.parse('2026-11-21T03:00:00Z'); assert.equal((await page(voters[MIN_VOTES])).open, false); assert.equal((await page(voters[MIN_VOTES])).options[0].votes, MIN_VOTES - 1);
-  await assert.rejects(polls.vote(first.id, alba, voters[MIN_VOTES]), { status: 409 }); await assert.rejects(polls.close(first.id), { status: 404 });
+  now = Date.parse('2026-11-21T03:00:00Z'); assert.equal((await page(voters[BATCH])).open, false); assert.equal((await page(voters[BATCH])).options[0].votes, BATCH - 1);
+  await assert.rejects(polls.vote(first.id, alba, voters[BATCH]), { status: 409 }); await assert.rejects(polls.close(first.id), { status: 404 });
   await assert.rejects(polls.create(input), { status: 400 }, 'fecha pasada');
   await polls.create({ ...input, closesOn: '2026-11-30' }); const second = await page(); await polls.close(second.id); assert.equal((await page()).open, false);
-  await polls.remove(second.id); await assert.rejects(polls.remove(second.id), { status: 404 });
+  assert.equal((await page()).total, 0);
+  // De a tandas: lo visible no se mueve entre una y otra; al cerrar entra la última si no es muy chica.
+  await polls.remove(second.id);
+  for (const [extra, final] of [[4, BATCH], [5, BATCH + 5]]) {
+    await polls.create({ ...input, closesOn: '2026-11-30' }); const p = await page(), who = Array.from({ length: BATCH + extra }, () => randomUUID());
+    for (const v of who.slice(0, BATCH)) await polls.vote(p.id, p.options[0].id, v);
+    const before = await page(who[0]); assert.equal(before.total, BATCH);
+    for (const v of who.slice(BATCH)) { await polls.vote(p.id, p.options[1].id, v); assert.deepEqual(await page(who[0]), before); }
+    await polls.close(p.id); assert.equal((await page(who[0])).total, final); await polls.remove(p.id);
+  } await assert.rejects(polls.remove(second.id), { status: 404 });
   return { voters, ids: [alba, bruno] };
 }
 test('encuestas propias en archivo: un voto por cuenta, secreto, veda y cierre', async t => {
@@ -65,7 +74,7 @@ test('encuestas propias en PostgreSQL: mismas reglas y ninguna columna une cuent
   await store.migrate(); await store.migrate(); const { voters } = await scenario(store);
   const columns = (await store.pool.query("SELECT column_name FROM information_schema.columns WHERE table_name='poll_voters' ORDER BY 1")).rows.map(r => r.column_name);
   assert.deepEqual(columns, ['mark', 'poll_id']);
-  const marks = (await store.pool.query('SELECT mark FROM poll_voters')).rows; assert.equal(marks.length, MIN_VOTES); assert(!marks.some(m => voters.includes(m.mark)));
+  const marks = (await store.pool.query('SELECT mark FROM poll_voters')).rows; assert.equal(marks.length, BATCH); assert(!marks.some(m => voters.includes(m.mark)));
   // La sección nueva se guarda, y la actualización automática la saltea durante la veda.
   let now = NOW; const service = new ResearchService(store, new FakeProvider(), () => now), p = await service.create(identity, ownerA);
   assert.deepEqual((await service.research(p.id, ['polls'], false, ownerA)).updated, ['polls']);

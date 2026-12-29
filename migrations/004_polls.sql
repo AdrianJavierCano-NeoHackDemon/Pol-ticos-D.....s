@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS poll_options (
   id uuid PRIMARY KEY, poll_id uuid NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
   position integer NOT NULL, name text NOT NULL, party text, votes integer NOT NULL DEFAULT 0
 );
+ALTER TABLE poll_options ADD COLUMN IF NOT EXISTS shown integer NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS poll_options_poll ON poll_options(poll_id, position);
 -- Solo consta que alguien votó. A propósito no guarda cuenta, opción ni hora: la preferencia política es un dato sensible.
 CREATE TABLE IF NOT EXISTS poll_voters (mark text PRIMARY KEY, poll_id uuid NOT NULL REFERENCES polls(id) ON DELETE CASCADE);
