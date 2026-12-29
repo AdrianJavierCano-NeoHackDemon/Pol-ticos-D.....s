@@ -114,6 +114,6 @@ test('administración: solo los correos configurados crean, cierran, borran o ca
   const page = await (await fetch(url + '/polls', { headers: user })).json(); assert.equal(page.admin, false); assert.equal((await (await fetch(url + '/polls', { headers: admin })).json()).admin, true);
   const vote = () => send('POST', `/polls/${page.polls[0].id}/vote`, user, { option: page.polls[0].options[0].id });
   assert.equal((await vote()).status, 204); const again = await vote(); assert.equal(again.status, 409); assert.match((await again.json()).error, /Ya votaste/);
-  assert.equal((await send('POST', '/polls/no-es-id/vote', user, { option: id })).status, 400);
+  assert.equal((await send('POST', '/polls/no-es-id/vote', user, { option: id })).status, 404);
   assert.throws(() => adminEmails('no-es-correo')); assert.equal(adminEmails(undefined).size, 0);
 });

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  SECTION_IDS, PROMPT_VERSION, HISTORY_PAGE, normalize, type SectionId, type Identity, type Person,
+  SECTION_IDS, PROMPT_VERSION, HISTORY_PAGE, cleanText, normalize, type SectionId, type Identity, type Person,
   type PersonView, type Snapshot, type ProviderResult, type Freshness, type ResearchResult, type VersionsPage,
 } from '../shared/contracts.js';
 import { blackout } from '../shared/polls.js';
@@ -54,7 +54,7 @@ export class ResearchService {
     return (await this.store.summaries(owner)).sort((a, b) => a.identity.fullName.localeCompare(b.identity.fullName));
   }
   private snapshot(result: ProviderResult, ttl: number, section?: SectionId): Snapshot {
-    const validated = validateResult(result);
+    const validated = validateResult(cleanText(result));
     // La veda retira la sección de encuestas entera: una ficha en otro tema quedaría a la vista.
     if (section !== 'polls') for (const finding of validated.content.findings) finding.poll = null;
     return { ...validated, revision: randomUUID(), updatedAt: new Date(this.now()).toISOString(),
@@ -97,7 +97,7 @@ export class ResearchService {
             }; });
             throw error;
           }
-        }));
+        }, system ? 60000 : undefined));
         const after = await view();
         if (after.sections[section]?.at(-1)?.revision !== initial.sections[section]?.at(-1)?.revision) updated.push(section);
         else if (!reused.includes(section)) reused.push(section);
@@ -162,6 +162,8 @@ export function publicError(error: unknown): string {
     GEMINI_OUTPUT_SCHEMA: 'La respuesta de Gemini no cumple la estructura requerida. No se guardó como informe.',
     GEMINI_LOCAL_QUEUE: 'La cola local del proveedor está llena. No se envió esta consulta.',
     POLL_BLACKOUT: 'Durante la veda electoral no se buscan ni se muestran encuestas.',
+    PROVIDER_BUSY: 'Hay mucha gente investigando en este momento. Probá de nuevo en unos minutos; lo que ya se encontró quedó guardado.',
+    ACCOUNT_HOURLY_BUDGET: 'Usaste tu parte de consultas de esta hora. Los informes guardados siguen disponibles; probá de nuevo en un rato.',
     LIBRARY_FULL: 'Tu biblioteca llegó al máximo de ' + MAX_SAVED + ' personas. Quitá alguna para agregar otra.',
     ACCOUNT_DAILY_BUDGET: 'Usaste todas tus consultas de hoy. Los informes guardados siguen disponibles; probá de nuevo mañana.',
     GEMINI_LOCAL_BUDGET: 'Se alcanzó el límite local de consultas. No se envió esta consulta.',

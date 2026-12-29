@@ -9,6 +9,7 @@ import { VisitorLimit } from './access.js';
 import { CALLBACK_PATH, type GoogleLogin } from './google.js';
 
 const ACCOUNT_DAYS = 30;
+const isRead = (req: express.Request) => req.method === 'GET' || req.method === 'HEAD';
 
 // El informe incluye un marco aislado (srcdoc) que hereda esta política: sus sugerencias usan estilos en línea e imágenes HTTPS.
 const CONTENT_POLICY = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -48,14 +49,14 @@ export function createApp(service: ResearchService, options: AppOptions = {}) {
     res.setHeader('Cache-Control', 'no-store');
     // Reject cross-origin reads as well as writes; no permissive CORS.
     if (req.headers.origin && !allowedOrigins.has(req.headers.origin)) return res.status(403).json({ error: 'Origen no permitido' });
-    if (req.method !== 'GET' && (req.get('X-Requested-With') !== 'integrity-monitor' || !req.is('application/json')))
+    if (!isRead(req) && (req.get('X-Requested-With') !== 'integrity-monitor' || !req.is('application/json')))
       return res.status(403).json({ error: 'Se requiere una solicitud JSON de la aplicación' });
     next();
   });
   const writes = new VisitorLimit(options.rateLimit ?? 30, 60000), reads = new VisitorLimit(options.readLimit ?? 300, 60000);
   const logins = new VisitorLimit(options.loginLimit ?? 20, 15 * 60000);
   app.use('/api', (req, res, next) => {
-    if (req.path !== '/health' && (req.method === 'GET' ? reads : writes).exceeded(req.ip)) {
+    if (req.path !== '/health' && (isRead(req) ? reads : writes).exceeded(req.ip)) {
       res.setHeader('Retry-After', '60'); return res.status(429).json({ error: 'Límite de solicitudes alcanzado. Esperá un minuto.' });
     }
     next();
@@ -109,6 +110,7 @@ export function createApp(service: ResearchService, options: AppOptions = {}) {
     if (session.token) res.cookie('integrity_session', session.token, { ...cookieOptions, maxAge: 90 * 86400000 });
     return true;
   })().then(allowed => { if (allowed) next(); }, next); });
+  app.param('id', (_req, res, next, id) => { if (/^[a-f0-9-]{36,64}$/.test(id)) next(); else res.status(404).json({ error: 'No encontrado' }); });
   app.get('/api/people', route(async (_req, res) => res.json(await service.list(res.locals.owner))));
   app.post('/api/people', route(async (req, res) => res.json(await service.create(identitySchema.parse(req.body), res.locals.owner))));
   app.get('/api/people/:id', route(async (req, res) => res.json(await service.view(String(req.params.id), res.locals.owner))));
@@ -152,6 +154,9 @@ export function createApp(service: ResearchService, options: AppOptions = {}) {
   }
   const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
     if (error instanceof PollError) { res.status(error.status).json({ error: error.message }); return; }
+    // Solicitudes que no se pueden leer: JSON roto, codificación desconocida o dirección mal formada.
+    if (error instanceof URIError || ['entity.parse.failed', 'request.aborted', 'request.size.invalid'].includes(error.type)) { res.status(400).json({ error: 'No se pudo leer la solicitud.' }); return; }
+    if (['charset.unsupported', 'encoding.unsupported'].includes(error.type)) { res.status(415).json({ error: 'La codificación de la solicitud no es compatible.' }); return; }
     const status = error instanceof ZodError ? 400 :
       (typeof error.status === 'number' && [400, 404, 413].includes(error.status) ? error.status : 502);
     const message = error instanceof ZodError ? 'Datos inválidos o incompletos. Revisá lo que cargaste.' :

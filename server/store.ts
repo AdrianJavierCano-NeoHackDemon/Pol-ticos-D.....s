@@ -82,6 +82,9 @@ export class FileStore implements Store {
     const remaining = personId ? saved.filter(id => id !== personId) : [];
     result.savedPeople = saved.length - remaining.length;
     if (remaining.length) db.saved[owner] = remaining; else delete db.saved[owner];
+    // Lo que nadie guarda y no llegó a tener informe se borra también.
+    for (const id of saved.filter(id => !remaining.includes(id)))
+      if (db.people[id] && !Object.values(db.people[id].sections).some(v => v?.length) && !Object.values(db.saved).some(list => list.includes(id))) delete db.people[id];
     return result;
   }
   async deleteOwnerData(owner: string, personId?: string): Promise<ForgetResult> {

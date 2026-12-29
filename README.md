@@ -101,11 +101,11 @@ El modelo sigue siendo configurable y el valor de ejemplo conserva el del protot
 
 ## Concurrencia y consumo
 
-PostgreSQL coordina entre instancias un máximo de 2 llamadas al proveedor simultáneas, con leases de 90 segundos; cada llamada tiene timeout de 60 segundos y un intento de SDK. El presupuesto predeterminado es 60 intentos por hora para toda la aplicación y 24 por sesión, configurable el global mediante `GEMINI_MAX_CALLS_PER_HOUR`. Los fallos cuentan como intentos. No se cuentan lecturas ni aciertos de caché.
+PostgreSQL coordina entre instancias hasta 4 llamadas simultáneas al proveedor (`GEMINI_MAX_CONCURRENT`) y 2 por cuenta, con leases de 90 segundos; quien espera más de 5 minutos recibe un aviso de demanda alta; cada llamada tiene timeout de 60 segundos y un intento de SDK. El presupuesto predeterminado es 60 intentos por hora para toda la aplicación. Por cuenta alcanza para completar tres personas; cuando ya se usó la mitad de la hora, para una. Es configurable el global mediante `GEMINI_MAX_CALLS_PER_HOUR`. Los fallos cuentan como intentos. No se cuentan lecturas ni aciertos de caché.
 
 Hay un límite HTTP adicional por visitante: 30 escrituras y 300 lecturas por minuto y 20 ingresos cada 15 minutos, JSON de hasta 16 KB y entradas de longitud acotada. Se cuenta en memoria, por proceso: es un freno contra abuso, no una defensa contra un ataque distribuido.
 
-Los pools de datos y coordinación están separados para evitar agotamiento circular al esperar locks. La base usa índices para secciones/versiones, sesiones y consumo. Este diseño habilita varias instancias; no se midió capacidad de usuarios ni se garantiza una cifra de concurrencia. Las cuotas deben medirse y ajustarse antes de escalar. La cola durable cubre solo las actualizaciones en segundo plano: una petición interrumpida de un visitante no se reintenta sola, y el visitante debe repetirla.
+Los turnos por tema son filas con vencimiento que se renuevan: esperar a la IA no retiene conexiones. La base usa índices para secciones/versiones, sesiones y consumo. Este diseño habilita varias instancias; no se midió capacidad de usuarios ni se garantiza una cifra de concurrencia. Las cuotas deben medirse y ajustarse antes de escalar. La cola durable cubre solo las actualizaciones en segundo plano: una petición interrumpida de un visitante no se reintenta sola, y el visitante debe repetirla.
 
 ## Verificación
 

@@ -68,14 +68,14 @@ export class GeminiProvider implements Provider {
   private active = 0;
   private waiting: (() => void)[] = [];
   private calls: number[] = [];
-  constructor(private options: { apiKey?: string; model?: string; maxCallsPerHour?: number; client?: Pick<GoogleGenAI, 'models'>; fetchRedirect?: Fetch } = {}) {
+  constructor(private options: { apiKey?: string; model?: string; maxCallsPerHour?: number; concurrent?: number; client?: Pick<GoogleGenAI, 'models'>; fetchRedirect?: Fetch } = {}) {
     this.model = options.model || 'gemini-3-flash-preview';
   }
   async research(request: ProviderRequest) {
     const key = this.options.apiKey;
     if (!key) throw new ResearchError('MISSING_KEY', { stage: 'preflight' });
     if (this.waiting.length >= 14) throw new ResearchError('GEMINI_LOCAL_QUEUE', { stage: 'preflight' });
-    if (this.active >= 2) await new Promise<void>(resolve => this.waiting.push(resolve));
+    if (this.active >= (this.options.concurrent ?? 4)) await new Promise<void>(resolve => this.waiting.push(resolve));
     else this.active++;
     let stage: SafeDiagnostic['stage'] = 'preflight';
     try {
