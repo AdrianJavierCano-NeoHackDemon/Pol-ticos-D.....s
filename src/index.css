@@ -175,7 +175,7 @@ details p + p { margin-top: 10px; }
 .about p + p { margin-top: 12px; }
 .about .lead { margin-top: 12px; }
 .about .danger { margin-top: 16px; }
-.about ul, .access-legal ul { margin: 12px 0; padding-left: 1.25rem; display: grid; gap: 8px; }
+.about ul, .access-legal ul { list-style: disc; margin: 12px 0; padding-left: 1.25rem; display: grid; gap: 8px; }
 .access-legal { width: 100%; display: grid; gap: 8px; }
 .access-legal details > p { margin-top: 10px; }
 .legend { display: grid; gap: 10px; }
