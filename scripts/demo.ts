@@ -49,7 +49,7 @@ app.get('/api/health', async (_req, res) => {
 app.get('/', async (_req, res, next) => {
   try {
     const html = await readFile(path.join(root, 'dist', 'index.html'), 'utf8');
-    res.type('html').send(html.replace('<body>', '<body><div role="status" style="padding:12px 24px;background:#fff0cc;color:#624709;font:600 15px/1.5 system-ui;text-align:center">DEMOSTRACIÓN LOCAL · PostgreSQL real · Persona y datos ficticios · Gemini desconectado. Abrí Lucía Ejemplo en búsquedas guardadas.</div>'));
+    res.type('html').send(html.replace('<body>', '<body><div role="status" style="padding:12px 24px;background:#fff0cc;color:#624709;font:600 15px/1.5 system-ui;text-align:center">DEMOSTRACIÓN LOCAL · PostgreSQL real · Persona y datos ficticios · Gemini desconectado. Abrí Lucía Ejemplo en Mis personas.</div>'));
   } catch (error) { next(error); }
 });
 app.get('/api/people', (req, res, next) => {

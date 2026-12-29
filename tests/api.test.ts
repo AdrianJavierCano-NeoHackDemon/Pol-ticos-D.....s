@@ -49,3 +49,43 @@ test('API limita solicitudes de escritura', async t => {
   assert.equal((await fetch(url, init)).status, 200);
   assert.equal((await fetch(url, init)).status, 429);
 });
+test('API: historial por páginas, quitar identidad y borrar la sesión', async t => {
+  await mkdir('.test-data', { recursive: true });
+  const store = await FileStore.open(await mkdtemp(path.resolve('.test-data/forget-')));
+  const service = new ResearchService(store, new FakeProvider());
+  const server = createApp(service, { rateLimit: 200 }).listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  t.after(async () => { await service.idle(); await new Promise<void>(resolve => server.close(() => resolve())); await store.close(); });
+  const url = 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/api';
+  const cookie = (await fetch(url + '/people')).headers.get('set-cookie')!.split(';')[0];
+  const headers = { Cookie: cookie, 'Content-Type': 'application/json', 'X-Requested-With': 'integrity-monitor' };
+  const post = (path: string, body: unknown) => fetch(url + path, { method: 'POST', headers, body: JSON.stringify(body) });
+  const p = await (await post('/people', identity)).json() as { id: string };
+  for (let i = 0; i < 12; i++) await post('/people/' + p.id + '/research', { sections: ['legal'], force: true });
+  const view = await (await fetch(url + '/people/' + p.id, { headers })).json() as any;
+  assert.equal(view.sections.legal.length, 10); assert.equal(view.historyTotals.legal, 12);
+  const versions = (query: string, h = headers) => fetch(url + '/people/' + p.id + '/sections/legal/versions' + query, { headers: h });
+  const page = await (await versions('?limit=5&before=' + view.sections.legal[0].revision)).json() as any;
+  assert.equal(page.versions.length, 2); assert.equal(page.hasMore, false);
+  assert.equal((await versions('?limit=0')).status, 400);
+  assert.equal((await versions('?before=no-es-uuid')).status, 400);
+  assert.equal((await fetch(url + '/people/' + p.id + '/sections/__proto__/versions', { headers })).status, 400);
+  assert.equal((await versions('', { 'Content-Type': 'application/json', 'X-Requested-With': 'integrity-monitor' } as any)).status, 404, 'otra sesión no accede');
+  await post('/people/' + p.id + '/questions', { question: 'Pregunta privada de prueba' });
+
+  const bare = await fetch(url + '/people/' + p.id, { method: 'DELETE', headers: { Cookie: cookie } });
+  assert.equal(bare.status, 403, 'borrar exige la cabecera de la aplicación');
+  const removed = await fetch(url + '/people/' + p.id, { method: 'DELETE', headers, body: '{}' });
+  assert.equal(removed.status, 204);
+  assert.equal((await fetch(url + '/people/' + p.id, { headers })).status, 404);
+  assert.deepEqual(await (await fetch(url + '/people', { headers })).json(), []);
+  assert.equal((await fetch(url + '/people/' + p.id, { method: 'DELETE', headers, body: '{}' })).status, 404);
+
+  await post('/people', identity);
+  const cleared = await fetch(url + '/session', { method: 'DELETE', headers, body: '{}' });
+  assert.equal(cleared.status, 204);
+  assert(cleared.headers.get('set-cookie')!.includes('integrity_session=;'), 'la cookie se invalida');
+  const afterwards = await fetch(url + '/people', { headers });
+  assert.deepEqual(await afterwards.json(), []);
+  assert.notEqual(afterwards.headers.get('set-cookie')!.split(';')[0], cookie, 'se emite una sesión nueva');
+});

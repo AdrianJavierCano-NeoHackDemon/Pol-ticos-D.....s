@@ -1,15 +1,18 @@
 import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID, createHash, randomBytes } from 'node:crypto';
-import { identitySchema, normalize, type Identity, type Person } from '../shared/contracts.js';
+import { identitySchema, normalize, type Identity, type Person, type SectionId, type VersionsPage } from '../shared/contracts.js';
 
-import type { Store } from './storage.js';
-interface Database { schemaVersion: 1; people: Record<string, Person>; saved: Record<string, string[]>; sessions: Record<string, { owner: string; expiresAt: number }> }
+import type { Account } from './google.js';
+import type { CallBudget, ForgetResult, PurgeResult, Store } from './storage.js';
+interface Database { schemaVersion: 1; people: Record<string, Person>; saved: Record<string, string[]>; sessions: Record<string, { owner: string; expiresAt: number }>; accounts: Record<string, { email: string }> }
 export const identityId = (identity: Identity) => createHash('sha256')
   .update(JSON.stringify([identity.fullName, identity.jurisdiction, identity.discriminator].map(normalize))).digest('hex');
 
 export class FileStore implements Store {
-  private db: Database = { schemaVersion: 1, people: {}, saved: {}, sessions: {} };
+  /** Sin cola duradera: las actualizaciones en segundo plano requieren PostgreSQL. */
+  readonly jobs = undefined;
+  private db: Database = { schemaVersion: 1, people: {}, saved: {}, sessions: {}, accounts: {} };
   private queue: Promise<unknown> = Promise.resolve();
   private lock?: Awaited<ReturnType<typeof open>>;
   private constructor(readonly directory: string) {}
@@ -40,14 +43,69 @@ export class FileStore implements Store {
             !Number.isInteger(person.version) || !person.sections || !person.questions || !person.lastErrors)
           throw new Error('Identidad o estructura de almacén inválida');
       }
-      store.db = { ...parsed, saved: parsed.saved ?? {}, sessions: parsed.sessions ?? {} };
+      store.db = { ...parsed, saved: parsed.saved ?? {}, sessions: parsed.sessions ?? {}, accounts: parsed.accounts ?? {} };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { await store.close(); throw error; }
     }
     return store;
   }
   private get file() { return path.join(this.directory, 'reports.json'); }
-  async get(id: string): Promise<Person | undefined> { const value = this.db.people[id]; return value ? structuredClone(value) : undefined; }
+  async get(id: string, _owner?: string, historyLimit?: number): Promise<Person | undefined> {
+    const value = this.db.people[id]; if (!value) return undefined;
+    const person = structuredClone(value);
+    if (historyLimit !== undefined) {
+      person.historyTotals = {};
+      for (const [section, versions] of Object.entries(person.sections) as [SectionId, NonNullable<Person['sections'][SectionId]>][]) {
+        person.historyTotals[section] = versions.length;
+        person.sections[section] = versions.slice(-historyLimit);
+      }
+    }
+    return person;
+  }
+  async versions(id: string, section: SectionId, before: string | undefined, limit: number): Promise<VersionsPage> {
+    const all = this.db.people[id]?.sections[section] ?? [];
+    const end = before === undefined ? all.length : all.findIndex(s => s.revision === before);
+    if (end < 0) return { versions: [], hasMore: false };
+    const start = Math.max(0, end - limit);
+    return { versions: structuredClone(all.slice(start, end)), hasMore: start > 0 };
+  }
+  private static removeOwner(db: Database, owner: string, personId?: string): ForgetResult {
+    const result = { savedPeople: 0, questions: 0 };
+    const ids = personId ? [personId] : Object.keys(db.people);
+    for (const id of ids) {
+      const person = db.people[id]; if (!person) continue;
+      for (const key of Object.keys(person.questions)) if (key.startsWith(owner + ':')) { delete person.questions[key]; result.questions++; }
+    }
+    const saved = db.saved[owner] ?? [];
+    const remaining = personId ? saved.filter(id => id !== personId) : [];
+    result.savedPeople = saved.length - remaining.length;
+    if (remaining.length) db.saved[owner] = remaining; else delete db.saved[owner];
+    // Lo que nadie guarda y no llegó a tener informe se borra también.
+    for (const id of saved.filter(id => !remaining.includes(id)))
+      if (db.people[id] && !Object.values(db.people[id].sections).some(v => v?.length) && !Object.values(db.saved).some(list => list.includes(id))) delete db.people[id];
+    return result;
+  }
+  async deleteOwnerData(owner: string, personId?: string): Promise<ForgetResult> {
+    return this.mutate(db => {
+      const result = FileStore.removeOwner(db, owner, personId);
+      if (!personId) delete db.accounts[owner];
+      if (!personId) for (const [hash, session] of Object.entries(db.sessions)) if (session.owner === owner) delete db.sessions[hash];
+      return result;
+    });
+  }
+  async purgeExpired(nowIso: string): Promise<PurgeResult> {
+    const now = Date.parse(nowIso);
+    return this.mutate(db => {
+      const result: PurgeResult = { sessions: 0, savedPeople: 0, questions: 0, jobs: 0 };
+      for (const [hash, session] of Object.entries(db.sessions)) {
+        if (session.expiresAt > now) continue;
+        const removed = db.accounts[session.owner] ? { savedPeople: 0, questions: 0 } : FileStore.removeOwner(db, session.owner);
+        result.savedPeople += removed.savedPeople; result.questions += removed.questions;
+        delete db.sessions[hash]; result.sessions++;
+      }
+      return result;
+    });
+  }
   async list(owner: string): Promise<Person[]> { return structuredClone((this.db.saved[owner] ?? []).map(id => this.db.people[id]).filter(Boolean)); }
   async summaries(owner: string) {
     return (await this.list(owner)).map(p => ({
@@ -58,13 +116,31 @@ export class FileStore implements Store {
   }
   async isSaved(id: string, owner: string) { return (this.db.saved[owner] ?? []).includes(id); }
   async session(token?: string) {
-    const hash = (value: string) => createHash('sha256').update(value).digest('hex');
-    const previous = token && this.db.sessions[hash(token)];
-    if (previous && previous.expiresAt > Date.now()) return { owner: previous.owner };
+    const previous = token && await this.findSession(token);
+    if (previous) return { owner: previous };
     const fresh = randomBytes(32).toString('hex'), owner = randomUUID();
-    await this.mutate(db => { db.sessions[hash(fresh)] = { owner, expiresAt: Date.now() + 90 * 86400000 }; });
+    await this.openSession(fresh, owner, 90);
     return { owner, token: fresh };
   }
+  private static hash(value: string) { return createHash('sha256').update(value).digest('hex'); }
+  private async findSession(token: string) {
+    const found = this.db.sessions[FileStore.hash(token)];
+    return found && found.expiresAt > Date.now() ? found.owner : undefined;
+  }
+  private async openSession(token: string, owner: string, days: number) {
+    await this.mutate(db => { db.sessions[FileStore.hash(token)] = { owner, expiresAt: Date.now() + days * 86400000 }; });
+  }
+  async findAccount(token: string) {
+    const owner = await this.findSession(token), account = owner && this.db.accounts[owner];
+    return owner && account ? { owner, email: account.email } : undefined;
+  }
+  async openAccount({ owner, email }: Account, days: number) {
+    const token = randomBytes(32).toString('hex');
+    await this.mutate(db => { db.accounts[owner] = { email }; });
+    await this.openSession(token, owner, days);
+    return token;
+  }
+  async closeSession(token: string) { await this.mutate(db => { delete db.sessions[FileStore.hash(token)]; }); }
   private locks = new Map<string, Promise<unknown>>();
   async withLock<T>(key: string, task: () => Promise<T>): Promise<T> {
     const pending = this.locks.get(key) ?? Promise.resolve();
@@ -72,7 +148,7 @@ export class FileStore implements Store {
     this.locks.set(key, operation);
     try { return await operation; } finally { if (this.locks.get(key) === operation) this.locks.delete(key); }
   }
-  async withProviderPermit<T>(_owner: string, _limit: number, task: () => Promise<T>) { return task(); }
+  async withProviderPermit<T>(_owner: string, _budget: CallBudget, task: () => Promise<T>) { return task(); }
   async create(input: Identity, at: string, owner = 'local'): Promise<Person> {
     const identity = identitySchema.parse(input);
     const id = identityId(identity);
@@ -86,10 +162,11 @@ export class FileStore implements Store {
       return db.people[id];
     });
   }
-  async update(id: string, change: (person: Person) => void): Promise<Person> {
+  async update(id: string, change: (person: Person) => void, owner?: string): Promise<Person> {
     return this.mutate(db => {
       const person = db.people[id];
       if (!person) throw new Error('Identidad no encontrada');
+      if (owner && !db.saved[owner]?.includes(id)) throw Object.assign(new Error('Identidad no encontrada'), { status: 404 });
       change(person); person.version++;
       return person;
     });

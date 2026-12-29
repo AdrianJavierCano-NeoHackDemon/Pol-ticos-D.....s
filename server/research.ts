@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  SECTION_IDS, PROMPT_VERSION, normalize, type SectionId, type Identity, type Person,
-  type PersonView, type Snapshot, type ProviderResult, type Freshness, type ResearchResult,
+  SECTION_IDS, PROMPT_VERSION, HISTORY_PAGE, cleanText, normalize, type SectionId, type Identity, type Person,
+  type PersonView, type Snapshot, type ProviderResult, type Freshness, type ResearchResult, type VersionsPage,
 } from '../shared/contracts.js';
-import type { Store } from './storage.js';
+import type { CallBudget, Store } from './storage.js';
+import { identityId } from './store.js';
 import { validateResult } from './evidence.js';
-import { diagnosticFrom } from './errors.js';
+import { diagnosticFrom, DEFERRABLE_CODES } from './errors.js';
 
 export interface ProviderRequest {
   identity: Identity; section?: SectionId; question?: string;
@@ -17,18 +18,20 @@ export const TTL_MS: Record<SectionId, number> = {
   transparency: 7 * 86400000, interests: 7 * 86400000, funding: 7 * 86400000, decisions: 7 * 86400000,
 };
 const QUESTION_TTL = 86400000;
+const MAX_SAVED = 200;
 
 export class ResearchService {
   private flights = new Map<string, Promise<void>>();
-  constructor(readonly store: Store, readonly provider: Provider, private now = () => Date.now(), private maxCallsPerHour = 60) {}
+  constructor(readonly store: Store, readonly provider: Provider, readonly now = () => Date.now(), private budget: CallBudget = { hour: 60 }) {}
   private freshness(snapshot?: Snapshot): Freshness {
     if (!snapshot) return 'missing';
     return snapshot.promptVersion === PROMPT_VERSION && snapshot.model === this.provider.model &&
       Date.parse(snapshot.expiresAt) > this.now() ? 'fresh' : 'stale';
   }
-  async view(id: string, owner = 'local'): Promise<PersonView> {
-    if (!await this.store.isSaved(id, owner)) throw Object.assign(new Error('Identidad no encontrada'), { status: 404 });
-    const p = await this.store.get(id, owner);
+  /** `skipSaved` es para el proceso interno de actualización, que opera sobre la caché pública sin sesión. */
+  async view(id: string, owner = 'local', options: { historyLimit?: number; skipSaved?: boolean } = {}): Promise<PersonView> {
+    if (!options.skipSaved && !await this.store.isSaved(id, owner)) throw Object.assign(new Error('Identidad no encontrada'), { status: 404 });
+    const p = await this.store.get(id, owner, options.historyLimit ?? HISTORY_PAGE);
     if (!p) throw Object.assign(new Error('Identidad no encontrada'), { status: 404 });
     p.questions = Object.fromEntries(Object.entries(p.questions).filter(([key]) => key.startsWith(owner + ':')).map(([key, value]) => [key.slice(owner.length + 1), value]));
     return { ...p,
@@ -36,12 +39,17 @@ export class ResearchService {
       questionFreshness: Object.fromEntries(Object.entries(p.questions).map(([key, q]) => [key, this.freshness(q.versions.at(-1))])),
     };
   }
-  async create(identity: Identity, owner = 'local') { const p = await this.store.create(identity, new Date(this.now()).toISOString(), owner); return this.view(p.id, owner); }
+  async create(identity: Identity, owner = 'local') {
+    if ((await this.store.summaries(owner)).length >= MAX_SAVED && !await this.store.isSaved(identityId(identity), owner))
+      throw Object.assign(new Error('Biblioteca llena'), { status: 400, code: 'LIBRARY_FULL' });
+    const p = await this.store.create(identity, new Date(this.now()).toISOString(), owner);
+    return this.view(p.id, owner);
+  }
   async list(owner = 'local') {
     return (await this.store.summaries(owner)).sort((a, b) => a.identity.fullName.localeCompare(b.identity.fullName));
   }
   private snapshot(result: ProviderResult, ttl: number): Snapshot {
-    const validated = validateResult(result);
+    const validated = validateResult(cleanText(result));
     return { ...validated, revision: randomUUID(), updatedAt: new Date(this.now()).toISOString(),
       expiresAt: new Date(this.now() + ttl).toISOString(), promptVersion: PROMPT_VERSION };
   }
@@ -52,18 +60,21 @@ export class ResearchService {
     this.flights.set(key, operation);
     return operation;
   }
-  async research(id: string, sections: SectionId[], force = false, owner = 'local'): Promise<ResearchResult> {
-    const initial = await this.view(id, owner);
+  async research(id: string, sections: SectionId[], force = false, owner = 'local', system = false): Promise<ResearchResult> {
+    const view = () => this.view(id, owner, { skipSaved: system });
+    const initial = await view();
     const updated: SectionId[] = [], reused: SectionId[] = [], errors: ResearchResult['errors'] = [];
     await Promise.all([...new Set(sections)].map(async section => {
       try {
-        await this.once(id + ':' + section, () => this.store.withLock(id + ':' + section, async () => {
-          const current = await this.view(id, owner);
+        // Cada dueño tiene su propio vuelo: el tope agotado de uno no se informa como error de otro.
+        // El bloqueo del almacén sigue evitando consultas simultáneas de la misma sección.
+        await this.once(owner + ':' + id + ':' + section, () => this.store.withLock(id + ':' + section, async () => {
+          const current = await view();
           const changedWhileWaiting = current.sections[section]?.at(-1)?.revision !== initial.sections[section]?.at(-1)?.revision;
           if ((!force || changedWhileWaiting) && current.freshness[section] === 'fresh') { reused.push(section); return; }
           const previous = current.sections[section]?.at(-1);
           try {
-            const result = await this.store.withProviderPermit(owner, this.maxCallsPerHour, () => this.provider.research({
+            const result = await this.store.withProviderPermit(owner, this.budget, () => this.provider.research({
               identity: current.identity, section, previous, since: previous?.updatedAt ?? null,
             }));
             const snapshot = this.snapshot(result, TTL_MS[section]);
@@ -71,18 +82,20 @@ export class ResearchService {
               (p.sections[section] ??= []).push(snapshot); delete p.lastErrors[section];
             });
           } catch (error) {
+            // Quedarse sin cupo no es un dato del informe, que es compartido entre cuentas.
+            if (DEFERRABLE_CODES.has((error as { code?: string })?.code ?? '')) throw error;
             await this.store.update(id, p => { p.lastErrors[section] = {
               at: new Date(this.now()).toISOString(), message: publicError(error), diagnostic: diagnosticFrom(error),
             }; });
             throw error;
           }
-        }));
-        const after = await this.view(id, owner);
+        }, system ? 60000 : undefined));
+        const after = await view();
         if (after.sections[section]?.at(-1)?.revision !== initial.sections[section]?.at(-1)?.revision) updated.push(section);
         else if (!reused.includes(section)) reused.push(section);
-      } catch (error) { errors.push({ section, message: publicError(error) }); }
+      } catch (error) { errors.push({ section, message: publicError(error), code: (error as { code?: string })?.code }); }
     }));
-    return { person: await this.view(id, owner), updated, reused, errors };
+    return { person: await view(), updated, reused, errors };
   }
   async ask(id: string, question: string, force = false, owner = 'local') {
     const initial = await this.view(id, owner);
@@ -96,7 +109,7 @@ export class ResearchService {
         throw Object.assign(new Error('Límite de 100 preguntas guardadas por identidad alcanzado'), { status: 400 });
       const previous = current.questions[key]?.versions.at(-1);
       try {
-        const result = await this.store.withProviderPermit(owner, this.maxCallsPerHour, () => this.provider.research({ identity: current.identity, question, previous, since: previous?.updatedAt ?? null }));
+        const result = await this.store.withProviderPermit(owner, this.budget, () => this.provider.research({ identity: current.identity, question, previous, since: previous?.updatedAt ?? null }));
         const snapshot = this.snapshot(result, QUESTION_TTL);
         await this.store.update(id, p => {
           const entry = p.questions[owner + ':' + key] ??= { question, versions: [] };
@@ -112,6 +125,20 @@ export class ResearchService {
     }));
     return { person: await this.view(id, owner), questionKey: key, reused };
   }
+  /** Versiones anteriores de una sección, por páginas. Solo para identidades guardadas por la sesión. */
+  async versions(id: string, section: SectionId, owner: string, before?: string, limit = HISTORY_PAGE): Promise<VersionsPage> {
+    if (!await this.store.isSaved(id, owner)) throw Object.assign(new Error('Identidad no encontrada'), { status: 404 });
+    return this.store.versions(id, section, before, limit);
+  }
+  /** Quita una identidad de la biblioteca de la sesión junto con sus preguntas privadas. */
+  async forget(id: string, owner: string) {
+    if (!await this.store.isSaved(id, owner)) throw Object.assign(new Error('Identidad no encontrada'), { status: 404 });
+    return this.store.deleteOwnerData(owner, id);
+  }
+  /** Borra todo el historial privado de la sesión y la propia sesión. */
+  forgetAll(owner: string) { return this.store.deleteOwnerData(owner); }
+  /** Retención: sesiones vencidas con su historial privado y tareas viejas. */
+  purge() { return this.store.purgeExpired(new Date(this.now()).toISOString()); }
   async idle() { await Promise.allSettled([...this.flights.values()]); }
 }
 export function publicError(error: unknown): string {
@@ -125,6 +152,10 @@ export function publicError(error: unknown): string {
     GEMINI_OUTPUT_JSON: 'Gemini respondió con texto que no es JSON válido. No se guardó como informe.',
     GEMINI_OUTPUT_SCHEMA: 'La respuesta de Gemini no cumple la estructura requerida. No se guardó como informe.',
     GEMINI_LOCAL_QUEUE: 'La cola local del proveedor está llena. No se envió esta consulta.',
+    PROVIDER_BUSY: 'Hay mucha gente investigando en este momento. Probá de nuevo en unos minutos; lo que ya se encontró quedó guardado.',
+    ACCOUNT_HOURLY_BUDGET: 'Usaste tu parte de consultas de esta hora. Los informes guardados siguen disponibles; probá de nuevo en un rato.',
+    LIBRARY_FULL: 'Tu biblioteca llegó al máximo de ' + MAX_SAVED + ' personas. Quitá alguna para agregar otra.',
+    ACCOUNT_DAILY_BUDGET: 'Usaste todas tus consultas de hoy. Los informes guardados siguen disponibles; probá de nuevo mañana.',
     GEMINI_LOCAL_BUDGET: 'Se alcanzó el límite local de consultas. No se envió esta consulta.',
     EVIDENCE_IDENTITY: 'El proveedor no pudo confirmar la identidad seleccionada. Se conserva el informe anterior.',
     EVIDENCE_REFERENCE: 'La respuesta cita referencias que no aparecen entre sus fuentes. No se guardó como informe válido.',

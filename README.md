@@ -1,10 +1,10 @@
 # Monitor de Integridad Pública · Mendoza
 
-Aplicación de investigación de registros públicos con React, TypeScript, Express y Gemini con Google Search. Guarda identidades desambiguadas, informes por sección, fuentes y versiones. No asigna porcentajes de integridad ni certifica metodologías de organizaciones externas.
+Aplicación de investigación de registros públicos con React, TypeScript, Express y Gemini con Google Search. Guarda identidades desambiguadas, informes por sección, fuentes y versiones. Calcula un medidor con reglas fijas y públicas sobre antecedentes con fuente; no certifica integridad ni metodologías de organizaciones externas.
 
 ## Interfaz de trabajo
 
-La biblioteca, el alta de identidad y el expediente están separados. El informe se navega por secciones y tiene vistas de fuentes y preguntas privadas, más descarga Markdown de las secciones públicas. Ver [INTERFAZ.md](INTERFAZ.md) para el flujo, las pruebas reales y el estado de integración.
+La lista de personas y el informe son pantallas separadas. El informe se navega por temas y tiene vistas de fuentes y preguntas privadas, más descarga Markdown de las secciones públicas. [INTERFAZ.md](INTERFAZ.md) describe la interfaz.
 
 ## Inicio local con PostgreSQL (destino principal)
 
@@ -29,9 +29,29 @@ La clave de caché es SHA-256 de nombre, jurisdicción y cargo/período u otro d
 
 Los informes de registros públicos son caché compartida entre visitantes que registran la misma identidad. Cada visitante tiene una cookie de sesión aleatoria HttpOnly y SameSite=Strict, con 90 días de duración. La base solo conserva su hash. Las búsquedas guardadas y preguntas se consultan por propietario de sesión; el texto de una pregunta no se devuelve a otras sesiones ni se usa en un informe público. Una pregunta incluye su propia respuesta previa como contexto, nunca preguntas de terceros.
 
-Las sesiones anónimas no son cuentas con login, recuperación o sincronización entre dispositivos. Borrar la cookie pierde el acceso a ese historial privado; no se debe ingresar información sensible. No se han implementado OIDC, administración de cuentas, borrado autoservicio ni retención automática del historial: son trabajo pendiente antes de una publicación pública operativa.
+En uso local sin Google, las sesiones anónimas no son cuentas con login, recuperación o sincronización entre dispositivos. Borrar la cookie pierde el acceso a ese historial privado; no se debe ingresar información sensible. **Borrado y retención.** Cada visitante puede quitar una identidad de su biblioteca (`DELETE /api/people/:id`, borra el vínculo y sus preguntas privadas sobre esa persona) o borrar todo su historial y su sesión (`DELETE /api/session`, desde "Cómo funciona"). El informe público no se borra: es caché compartida con otros visitantes. Al vencer la sesión (90 días) un proceso diario elimina automáticamente su biblioteca y sus preguntas; las tareas terminadas se limpian a los 7 días. Una identidad que nadie guarda deja de actualizarse en segundo plano.
+
+Las cuentas con Google cubren la publicación en internet (ver más abajo). Falta redactar los términos de uso y la política de privacidad.
 
 Investigar envía a Google la identidad, la sección solicitada y la versión anterior de esa sección. Una consulta guardada vigente no envía datos a Google. Las claves, URL de base y cookies no se envían al modelo ni se registran en los errores públicos.
+
+## Publicar en internet
+
+El servidor no arranca con una configuración insegura. Para escuchar fuera del equipo exige estas variables:
+
+| Variable | Valor |
+|---|---|
+| `APP_ORIGIN` | `https://tu-dominio`, exacto y sin barra final |
+| `BIND_HOST` | `0.0.0.0`, o la dirección que pida el alojamiento |
+| `GOOGLE_CLIENT_ID` y `GOOGLE_CLIENT_SECRET` | Credenciales de un cliente OAuth "Aplicación web" de Google Cloud, guardadas como secretos del alojamiento. Su URI de redirección autorizada es `APP_ORIGIN` + `/api/login/callback` |
+
+- Con esas credenciales, toda la API exige una cuenta; solo quedan abiertos `/api/health`, `/api/access` y el ingreso. No hay contraseñas propias. Se guardan el correo y un identificador derivado del de Google. La sesión dura 30 días; vencer no borra los datos de la cuenta. Cada persona puede borrar su cuenta y sus datos desde "Cómo funciona".
+- Los informes son una caché compartida: quien registra la misma identidad ve el mismo informe. La biblioteca y las preguntas son privadas de cada cuenta.
+- Topes en 24 horas, con PostgreSQL: `ACCOUNT_CALLS_PER_DAY` por cuenta (21, para comparar tres personas completas) y `GEMINI_MAX_CALLS_PER_DAY` entre todas (200), además del tope por hora. Investigar una persona usa 4 consultas; con todos los temas, 7. Borrar la cuenta y volver a entrar no reinicia el tope.
+- Lo guardado antes en una sesión anónima local no se traslada a una cuenta.
+- Con `APP_ORIGIN` en `https://`, la cookie es siempre `Secure` y se envía HSTS. El cifrado HTTPS lo aporta el alojamiento o un proxy propio.
+- `TRUST_PROXY` indica cuántos proxies hay delante (1 al publicar). Un valor mayor al real permitiría falsear la dirección del visitante y eludir los límites.
+- Las respuestas llevan una política de contenido (CSP) que impide ejecutar scripts ajenos o mostrar la app dentro de otro sitio, y piden a los buscadores que no la indexen.
 
 ## Caché y actualizaciones verificables
 
@@ -48,24 +68,35 @@ Investigar envía a Google la identidad, la sección solicitada y la versión an
 - “Reconsultar sección ahora” fuerza exclusivamente esa sección. Actualizar una pregunta afecta únicamente esa respuesta privada.
 - La clave de deduplicación es identidad+sección; para preguntas incluye propietario+pregunta normalizada. Solicitudes idénticas en paralelo comparten trabajo dentro del proceso y mediante advisory locks de PostgreSQL entre instancias.
 - Cada actualización recibe la versión previa y su fecha como contexto. Se guarda una nueva instantánea completa de la sección. No hay un feed documental, ETags ni revalidación HTTP por URL: Gemini puede volver a buscar toda la sección. No se promete actualización exclusivamente por documentos nuevos.
+- **Actualización automática (opt-in).** Con `BACKGROUND_REFRESH=true`, PostgreSQL y `GEMINI_API_KEY`, un worker encola cada `BACKGROUND_INTERVAL_SECONDS` (300 por defecto) hasta `BACKGROUND_BATCH` secciones vencidas ya investigadas de identidades guardadas, las más guardadas primero, y las procesa. Las tareas viven en la tabla `research_jobs`: varias instancias no toman la misma, un proceso interrumpido se recupera al vencer su lease de 5 minutos, los fallos se reintentan con espera exponencial (2, 4, 8… hasta 1 h; 5 intentos), la cuota o el presupuesto agotados difieren la tarea sin gastar intentos y los errores de configuración (clave, acceso, modelo) fallan sin reintentar. Una sección que falló no se vuelve a encolar durante 1 hora, y una tarea dada por fallida (errores permanentes o 5 intentos) no se vuelve a crear durante 24 horas. Si nadie guarda ya la identidad, sus tareas pendientes se descartan. `BACKGROUND_BATCH` admite de 1 a 100 y `BACKGROUND_INTERVAL_SECONDS` de 1 a 86400 (mínimo efectivo: 30); un valor inválido impide arrancar. Las llamadas usan el presupuesto compartido y un dueño interno, por lo que el tope por dueño (20 por hora) limita el consumo automático. Está desactivado por defecto porque gasta cuota.
 - Los snapshots anteriores son inmutables. Los errores se guardan aparte y no borran el último resultado válido. No hay actualizaciones periódicas ni recálculos de otras personas.
 - Cambiar `PROMPT_VERSION` o `GEMINI_MODEL` invalida vigencia, sin borrar historia. Las URLs se deduplican quitando fragmentos y parámetros de seguimiento conocidos, manteniendo otros parámetros significativos.
+
+## Medidor y comparación
+
+`shared/meter.ts` contiene la regla completa y es igual para todas las personas. El modelo solo extrae antecedentes y los clasifica por tipo y etapa; el servidor rechaza cualquier puntaje que proponga.
+
+- Parte de 100 y resta puntos fijos por causa o sanción con fuente. Una denuncia pesa menos que una investigación, y esta menos que una condena. Las denuncias sin avance tienen un máximo conjunto. Una causa cerrada sin condena no resta.
+- Cada causa cuenta una vez, por su última etapa. Si la etapa no coincide con el tipo de evidencia, no se cuenta y se avisa.
+- Sin las secciones Situación judicial y Transparencia, o sin información suficiente, no hay puntaje: la falta de datos no se muestra como falta de antecedentes.
+- El veredicto compara de 2 a 3 personas con esas reglas y exige datos de todas. Una diferencia menor a 5 puntos se informa como no relevante. No evalúa propuestas ni recomienda a quién votar.
+- Los pesos son una decisión editorial de esta aplicación, no un estándar oficial. La clasificación depende de la IA: requiere revisión humana antes de difundirse.
 
 ## Evidencia, fuentes y límites
 
 El servidor exige JSON validado con Zod. Denuncia/alegación, investigación judicial, sentencia, registro público y no verificado son categorías distintas. No se aceptan puntajes arbitrarios ni hallazgos verificables sin referencias presentes en las fuentes de búsqueda. “Evidencia insuficiente” es un estado válido; no significa integridad ni culpabilidad.
 
-Se conservan fuentes, fechas declaradas, consultas y soportes devueltos por Google Search, además de sus sugerencias cuando existen. Las sugerencias se muestran en un iframe aislado sin scripts, con CSP; las referencias propuestas por el modelo que no constan en la búsqueda se señalan por separado. Conservar una referencia no demuestra que una fuente sea correcta ni que respalde la interpretación. Se requiere revisión humana para usos editoriales.
+Se conservan fuentes, fechas declaradas, consultas y soportes devueltos por Google Search, además de sus sugerencias cuando existen. Las sugerencias se muestran en un iframe aislado sin scripts, con CSP; las referencias propuestas por el modelo que no constan en la búsqueda se señalan por separado. Google Search entrega enlaces intermedios propios en lugar de la dirección del documento: el servidor lee únicamente su destino (cabecera `Location`, sin visitar el sitio) para comparar y guardar la dirección real. Si no puede averiguarlo, la validación sigue rechazando el hallazgo. Conservar una referencia no demuestra que una fuente sea correcta ni que respalde la interpretación. Se requiere revisión humana para usos editoriales.
 
 El modelo sigue siendo configurable y el valor de ejemplo conserva el del prototipo. La compatibilidad de Google Search con salida estructurada y la disponibilidad del modelo dependen del servicio/cuenta. Una respuesta rechazada, truncada o inválida falla de forma cerrada; no se hace un segundo llamado automático que duplique costos.
 
 ## Concurrencia y consumo
 
-PostgreSQL coordina entre instancias un máximo de 2 llamadas al proveedor simultáneas, con leases de 90 segundos; cada llamada tiene timeout de 60 segundos y un intento de SDK. El presupuesto predeterminado es 60 intentos por hora para toda la aplicación y 20 por sesión, configurable el global mediante `GEMINI_MAX_CALLS_PER_HOUR`. Los fallos cuentan como intentos. No se cuentan lecturas ni aciertos de caché.
+PostgreSQL coordina entre instancias hasta 4 llamadas simultáneas al proveedor (`GEMINI_MAX_CONCURRENT`) y 2 por cuenta, con leases de 90 segundos; quien espera más de 5 minutos recibe un aviso de demanda alta; cada llamada tiene timeout de 60 segundos y un intento de SDK. El presupuesto predeterminado es 60 intentos por hora para toda la aplicación. Por cuenta alcanza para completar tres personas; cuando ya se usó la mitad de la hora, para una. Es configurable el global mediante `GEMINI_MAX_CALLS_PER_HOUR`. Los fallos cuentan como intentos. No se cuentan lecturas ni aciertos de caché.
 
-Hay un límite HTTP adicional de 30 escrituras por minuto por proceso, JSON de hasta 16 KB y entradas de longitud acotada. Es un freno local, no una defensa distribuida completa contra abuso. No exponer directamente el puerto de Node: conserva loopback; para publicación se necesita proxy HTTPS, `APP_ORIGIN` exacto y `COOKIE_SECURE=true`, límites perimetrales y revisión de autenticación/retención.
+Hay un límite HTTP adicional por visitante: 30 escrituras y 300 lecturas por minuto y 20 ingresos cada 15 minutos, JSON de hasta 16 KB y entradas de longitud acotada. Se cuenta en memoria, por proceso: es un freno contra abuso, no una defensa contra un ataque distribuido.
 
-Los pools de datos y coordinación están separados para evitar agotamiento circular al esperar locks. La base usa índices para secciones/versiones, sesiones y consumo. Este diseño habilita varias instancias; no se midió capacidad de usuarios ni se garantiza una cifra de concurrencia. La lectura de perfiles/historia y las cuotas deben medirse y ajustarse antes de escalar; no se incluye una cola durable de trabajos ni recuperación automática de una petición interrumpida.
+Los turnos por tema son filas con vencimiento que se renuevan: esperar a la IA no retiene conexiones. La base usa índices para secciones/versiones, sesiones y consumo. Este diseño habilita varias instancias; no se midió capacidad de usuarios ni se garantiza una cifra de concurrencia. Las cuotas deben medirse y ajustarse antes de escalar. La cola durable cubre solo las actualizaciones en segundo plano: una petición interrumpida de un visitante no se reintenta sola, y el visitante debe repetirla.
 
 ## Verificación
 
@@ -85,7 +116,7 @@ Las pruebas automáticas usan proveedores simulados y un servidor HTTP local; no
 
 El servidor de producción inicia con JavaScript compilado y no depende de herramientas de desarrollo. Vite y sus plugins son dependencias de desarrollo. Se actualizaron paquetes dentro de sus rangos compatibles y se fijó una resolución `qs >=6.17.1` para las alertas heredadas de Express 4; los tests de API y navegador cubren la integración.
 
-La biblioteca consulta un resumen SQL sin cargar los textos de informes o preguntas de otros visitantes. Las escrituras insertan únicamente nuevas versiones; no reinsertan todo el historial. Los perfiles conservan acceso a la historia completa: antes de volúmenes grandes conviene paginar esa lectura y medirla con datos representativos. La presencia de PostgreSQL no equivale a una garantía de capacidad.
+La biblioteca consulta un resumen SQL sin cargar los textos de informes o preguntas de otros visitantes. Las escrituras insertan únicamente nuevas versiones; no reinsertan todo el historial. El expediente devuelve las 10 versiones más recientes de cada sección con el total (`historyTotals`); las anteriores se piden por páginas con `GET /api/people/:id/sections/:section/versions?before=<revision>&limit=10` (1 a 50). Actualizar una sección ya no relee ni reinserta la historia. Las preguntas privadas siguen cargándose completas (hay un máximo de 100 por identidad). Conviene medir con datos representativos. La presencia de PostgreSQL no equivale a una garantía de capacidad.
 
 ## Continuar desde otro equipo, Antigravity o un entorno Cloud
 

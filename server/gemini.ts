@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { contentSchema, sourceSchema, SECTION_LABELS, type Grounding, type Source } from '../shared/contracts.js';
 import type { Provider, ProviderRequest } from './research.js';
 import { canonicalUrl, deduplicateSources } from './evidence.js';
+import { resolveGoogleRedirects, type Fetch } from './redirects.js';
 import { ResearchError, sanitizeProviderError, safeFinishReason } from './errors.js';
 import type { SafeDiagnostic } from '../shared/contracts.js';
 
@@ -21,13 +22,26 @@ Devolvé un objeto JSON ajustado al esquema. El resumen no puede agregar acusaci
 Incluí al menos una limitación y explicá actualidad, cobertura y ambigüedades.
 Para una actualización, entregá una versión COMPLETA de la sección solicitada: retené lo todavía respaldado,
 agregá novedades y explicá rectificaciones. El informe previo es contexto, no prueba.
-No investigues otras personas ni otras secciones.`;
+No investigues otras personas ni otras secciones.
+Sé imparcial: el partido, la ideología o ser oficialismo u oposición solo sirven para identificar a la persona. Nunca cambian
+qué buscás, qué incluís, cómo lo clasificás ni el tono. Usá el mismo criterio para todos y contá también absoluciones y descargos publicados.
+Campo record: completalo SOLO si la persona investigada es la señalada, acusada o sancionada en esa causa.
+Si es denunciante, víctima, testigo, funcionaria que interviene o solo se la menciona, record=null.
+Un hallazgo por causa. caseName: carátula o número de expediente, siempre escrito igual para la misma causa.
+matter: corruption (fraude, enriquecimiento ilícito, cohecho, malversación y otros delitos contra la administración),
+criminal (otra causa penal), performance (sanción administrativa, juicio político o irregularidad resuelta por un organismo de control).
+stage, según la última novedad con fuente: reported (solo denuncia; status=allegation), investigated (investigación abierta;
+status=investigation), charged (imputación, procesamiento o elevación a juicio; status=investigation), sanctioned (condena o sanción
+no firme), final (condena o sanción firme), closed (absolución, sobreseimiento, desestimación o archivo).
+Una crítica política, una opinión o una promesa incumplida no es un antecedente: record=null.
+En Situación judicial, si las fuentes permiten afirmar que no hay causas conocidas, informalo como hallazgo con record=null;
+si no alcanzan para saberlo, evidence=insufficient.`;
 
-export function groundingFrom(response: GenerateContentResponse): Grounding {
+export function groundingFrom(response: GenerateContentResponse, resolved: ReadonlyMap<string, string> = new Map()): Grounding {
   const metadata = response.candidates?.[0]?.groundingMetadata;
   const chunks = metadata?.groundingChunks ?? [];
   const chunkSources: (Source | undefined)[] = chunks.map(chunk => {
-    const parsed = sourceSchema.safeParse({ title: chunk.web?.title || 'Fuente de búsqueda', url: chunk.web?.uri, publishedAt: null });
+    const parsed = sourceSchema.safeParse({ title: chunk.web?.title || 'Fuente de búsqueda', url: resolved.get(chunk.web?.uri ?? '') ?? chunk.web?.uri, publishedAt: null });
     return parsed.success ? parsed.data : undefined;
   });
   return {
@@ -46,14 +60,14 @@ export class GeminiProvider implements Provider {
   private active = 0;
   private waiting: (() => void)[] = [];
   private calls: number[] = [];
-  constructor(private options: { apiKey?: string; model?: string; maxCallsPerHour?: number; client?: Pick<GoogleGenAI, 'models'> } = {}) {
+  constructor(private options: { apiKey?: string; model?: string; maxCallsPerHour?: number; concurrent?: number; client?: Pick<GoogleGenAI, 'models'>; fetchRedirect?: Fetch } = {}) {
     this.model = options.model || 'gemini-3-flash-preview';
   }
   async research(request: ProviderRequest) {
     const key = this.options.apiKey;
     if (!key) throw new ResearchError('MISSING_KEY', { stage: 'preflight' });
     if (this.waiting.length >= 14) throw new ResearchError('GEMINI_LOCAL_QUEUE', { stage: 'preflight' });
-    if (this.active >= 2) await new Promise<void>(resolve => this.waiting.push(resolve));
+    if (this.active >= (this.options.concurrent ?? 4)) await new Promise<void>(resolve => this.waiting.push(resolve));
     else this.active++;
     let stage: SafeDiagnostic['stage'] = 'preflight';
     try {
@@ -92,7 +106,14 @@ export class GeminiProvider implements Provider {
       stage = 'schema';
       const content = contentSchema.parse(decoded);
       stage = 'grounding';
-      return { model: this.model, content, grounding: groundingFrom(response) };
+      const resolved = await resolveGoogleRedirects([
+        ...(response.candidates[0].groundingMetadata?.groundingChunks ?? []).flatMap(chunk => chunk.web?.uri ?? []),
+        ...content.sources.map(source => source.url), ...content.findings.flatMap(finding => finding.sourceUrls),
+      ], this.options.fetchRedirect);
+      const direct = (url: string) => resolved.get(url) ?? url;
+      content.sources = content.sources.map(source => ({ ...source, url: direct(source.url) }));
+      for (const finding of content.findings) finding.sourceUrls = finding.sourceUrls.map(direct);
+      return { model: this.model, content, grounding: groundingFrom(response, resolved) };
     } catch (error) {
       throw sanitizeProviderError(error, stage);
     } finally {

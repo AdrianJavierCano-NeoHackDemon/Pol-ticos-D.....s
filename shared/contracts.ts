@@ -11,11 +11,16 @@ export const SECTION_LABELS: Record<SectionId, string> = {
   interests: 'Vínculos y conflictos de interés', funding: 'Financiamiento electoral',
   decisions: 'Decisiones y compromisos públicos',
 };
-export const PROMPT_VERSION = 'evidence-v1';
+export const PROMPT_VERSION = 'evidence-v2';
+/** Caracteres que PostgreSQL no puede guardar: el nulo y medio par sustituto. */
+const UNSTORABLE = /[\u0000\p{Surrogate}]/u;
+export const plainText = (min: number, max: number) => z.string().trim().min(min).max(max).refine(value => !UNSTORABLE.test(value), 'Caracteres no admitidos');
+/** Limpia todos los textos de una respuesta externa. */
+export const cleanText = <T>(value: T): T => JSON.parse(JSON.stringify(value), (_key, v) => typeof v === 'string' ? v.replace(new RegExp(UNSTORABLE, 'gu'), '') : v) as T;
 export const identitySchema = z.object({
-  fullName: z.string().trim().min(3).max(120),
-  jurisdiction: z.string().trim().min(3).max(120),
-  discriminator: z.string().trim().min(5).max(240),
+  fullName: plainText(3, 120),
+  jurisdiction: plainText(3, 120),
+  discriminator: plainText(5, 240),
 }).strict();
 export type Identity = z.infer<typeof identitySchema>;
 export const normalize = (value: string) => value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -35,11 +40,17 @@ export const LEGAL_LABELS = {
   investigation: 'Investigación judicial', judgment: 'Sentencia',
   unverified: 'No verificado',
 } as const;
+export const caseMatterSchema = z.enum(['corruption', 'criminal', 'performance']);
+export type CaseMatter = z.infer<typeof caseMatterSchema>;
+export const caseStageSchema = z.enum(['reported', 'investigated', 'charged', 'sanctioned', 'final', 'closed']);
+export type CaseStage = z.infer<typeof caseStageSchema>;
 export const findingSchema = z.object({
   text: z.string().trim().min(1).max(4000),
   status: z.enum(['public_record', 'allegation', 'investigation', 'judgment', 'unverified']),
   sourceUrls: z.array(safeUrlSchema).max(20),
   eventDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  /** Antecedente que alimenta el medidor. Nulo si el hallazgo no es una causa o sanción contra esta persona. */
+  record: z.object({ caseName: z.string().trim().min(3).max(200), matter: caseMatterSchema, stage: caseStageSchema }).strict().nullable().default(null),
 }).strict();
 export const contentSchema = z.object({
   identityConfirmed: z.boolean(),
@@ -72,6 +83,8 @@ export interface Person {
   sections: Partial<Record<SectionId, Snapshot[]>>;
   questions: Record<string, QuestionEntry>;
   lastErrors: Partial<Record<SectionId, AttemptError>>;
+  /** Total de versiones guardadas por sección; `sections` puede contener solo las más recientes. */
+  historyTotals?: Partial<Record<SectionId, number>>;
 }
 export type Freshness = 'missing' | 'fresh' | 'stale';
 export interface PersonView extends Person {
@@ -79,9 +92,16 @@ export interface PersonView extends Person {
   questionFreshness: Record<string, Freshness>;
 }
 export interface PersonSummary { id: string; identity: Identity; updatedAt: string | null }
-export interface ResearchResult { person: PersonView; updated: SectionId[]; reused: SectionId[]; errors: { section: SectionId; message: string }[] }
+export interface ResearchResult { person: PersonView; updated: SectionId[]; reused: SectionId[]; errors: { section: SectionId; message: string; code?: string }[] }
+/** Versiones de una sección que se devuelven por defecto; el resto se pide por páginas. */
+export const HISTORY_PAGE = 10;
+export interface VersionsPage { versions: Snapshot[]; hasMore: boolean }
+export const versionsQuerySchema = z.object({
+  before: z.string().uuid().optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(HISTORY_PAGE),
+}).strict();
 export const researchSchema = z.object({
   sections: z.array(sectionIdSchema).min(1).max(7),
   force: z.boolean().default(false),
 }).strict();
-export const questionSchema = z.object({ question: z.string().trim().min(3).max(1000), force: z.boolean().default(false) }).strict();
+export const questionSchema = z.object({ question: plainText(3, 1000), force: z.boolean().default(false) }).strict();
