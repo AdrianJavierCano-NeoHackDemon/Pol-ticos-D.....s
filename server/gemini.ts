@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { contentSchema, sourceSchema, SECTION_LABELS, type Grounding, type Source } from '../shared/contracts.js';
 import type { Provider, ProviderRequest } from './research.js';
 import { canonicalUrl, deduplicateSources } from './evidence.js';
+import { resolveGoogleRedirects, type Fetch } from './redirects.js';
 import { ResearchError, sanitizeProviderError, safeFinishReason } from './errors.js';
 import type { SafeDiagnostic } from '../shared/contracts.js';
 
@@ -23,11 +24,11 @@ Para una actualización, entregá una versión COMPLETA de la sección solicitad
 agregá novedades y explicá rectificaciones. El informe previo es contexto, no prueba.
 No investigues otras personas ni otras secciones.`;
 
-export function groundingFrom(response: GenerateContentResponse): Grounding {
+export function groundingFrom(response: GenerateContentResponse, resolved: ReadonlyMap<string, string> = new Map()): Grounding {
   const metadata = response.candidates?.[0]?.groundingMetadata;
   const chunks = metadata?.groundingChunks ?? [];
   const chunkSources: (Source | undefined)[] = chunks.map(chunk => {
-    const parsed = sourceSchema.safeParse({ title: chunk.web?.title || 'Fuente de búsqueda', url: chunk.web?.uri, publishedAt: null });
+    const parsed = sourceSchema.safeParse({ title: chunk.web?.title || 'Fuente de búsqueda', url: resolved.get(chunk.web?.uri ?? '') ?? chunk.web?.uri, publishedAt: null });
     return parsed.success ? parsed.data : undefined;
   });
   return {
@@ -46,7 +47,7 @@ export class GeminiProvider implements Provider {
   private active = 0;
   private waiting: (() => void)[] = [];
   private calls: number[] = [];
-  constructor(private options: { apiKey?: string; model?: string; maxCallsPerHour?: number; client?: Pick<GoogleGenAI, 'models'> } = {}) {
+  constructor(private options: { apiKey?: string; model?: string; maxCallsPerHour?: number; client?: Pick<GoogleGenAI, 'models'>; fetchRedirect?: Fetch } = {}) {
     this.model = options.model || 'gemini-3-flash-preview';
   }
   async research(request: ProviderRequest) {
@@ -92,7 +93,14 @@ export class GeminiProvider implements Provider {
       stage = 'schema';
       const content = contentSchema.parse(decoded);
       stage = 'grounding';
-      return { model: this.model, content, grounding: groundingFrom(response) };
+      const resolved = await resolveGoogleRedirects([
+        ...(response.candidates[0].groundingMetadata?.groundingChunks ?? []).flatMap(chunk => chunk.web?.uri ?? []),
+        ...content.sources.map(source => source.url), ...content.findings.flatMap(finding => finding.sourceUrls),
+      ], this.options.fetchRedirect);
+      const direct = (url: string) => resolved.get(url) ?? url;
+      content.sources = content.sources.map(source => ({ ...source, url: direct(source.url) }));
+      for (const finding of content.findings) finding.sourceUrls = finding.sourceUrls.map(direct);
+      return { model: this.model, content, grounding: groundingFrom(response, resolved) };
     } catch (error) {
       throw sanitizeProviderError(error, stage);
     } finally {
