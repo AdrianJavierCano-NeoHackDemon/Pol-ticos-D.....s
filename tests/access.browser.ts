@@ -49,12 +49,12 @@ test('UI con cuentas: entra con Google simulado, muestra el informe sin bloqueos
   await page.screenshot({ path: path.join(output, 'acceso.png') });
   cancel = false; await enter.click();
   await page.getByText('lucia.ejemplo@example.org').waitFor(); await page.screenshot({ path: path.join(output, 'cuenta.png') });
-  await page.getByRole('button', { name: /Abrir expediente/ }).click();
+  await page.getByRole('button', { name: /Lucía Ejemplo/ }).click();
   const chip = page.frameLocator('iframe').getByText('Sugerencia ficticia'); await chip.waitFor();
   assert.equal(await chip.evaluate(e => getComputedStyle(e).color), 'rgb(1, 2, 3)', 'los estilos de las sugerencias funcionan');
   await page.reload(); await page.getByRole('button', { name: 'Cerrar sesión' }).click(); await enter.waitFor();
   await page.reload(); await enter.click();
-  await page.getByRole('button', { name: 'Metodología y privacidad' }).click();
+  await page.getByRole('button', { name: 'Cómo funciona' }).click();
   await page.getByRole('button', { name: 'Borrar mi cuenta y mis datos' }).click(); await enter.waitFor();
   assert.equal((await service.list(owner)).length, 0);
   assert.deepEqual(problems, []);

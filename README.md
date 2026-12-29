@@ -4,7 +4,7 @@ Aplicación de investigación de registros públicos con React, TypeScript, Expr
 
 ## Interfaz de trabajo
 
-La biblioteca, el alta de identidad y el expediente están separados. El informe se navega por secciones y tiene vistas de fuentes y preguntas privadas, más descarga Markdown de las secciones públicas. Ver [INTERFAZ.md](INTERFAZ.md) para el flujo, las pruebas reales y el estado de integración.
+La lista de personas y el informe son pantallas separadas. El informe se navega por temas y tiene vistas de fuentes y preguntas privadas, más descarga Markdown de las secciones públicas. [INTERFAZ.md](INTERFAZ.md) describe la interfaz.
 
 ## Inicio local con PostgreSQL (destino principal)
 
@@ -29,7 +29,7 @@ La clave de caché es SHA-256 de nombre, jurisdicción y cargo/período u otro d
 
 Los informes de registros públicos son caché compartida entre visitantes que registran la misma identidad. Cada visitante tiene una cookie de sesión aleatoria HttpOnly y SameSite=Strict, con 90 días de duración. La base solo conserva su hash. Las búsquedas guardadas y preguntas se consultan por propietario de sesión; el texto de una pregunta no se devuelve a otras sesiones ni se usa en un informe público. Una pregunta incluye su propia respuesta previa como contexto, nunca preguntas de terceros.
 
-En uso local sin Google, las sesiones anónimas no son cuentas con login, recuperación o sincronización entre dispositivos. Borrar la cookie pierde el acceso a ese historial privado; no se debe ingresar información sensible. **Borrado y retención.** Cada visitante puede quitar una identidad de su biblioteca (`DELETE /api/people/:id`, borra el vínculo y sus preguntas privadas sobre esa persona) o borrar todo su historial y su sesión (`DELETE /api/session`, desde "Metodología y privacidad"). El informe público no se borra: es caché compartida con otros visitantes. Al vencer la sesión (90 días) un proceso diario elimina automáticamente su biblioteca y sus preguntas; las tareas terminadas se limpian a los 7 días. Una identidad que nadie guarda deja de actualizarse en segundo plano.
+En uso local sin Google, las sesiones anónimas no son cuentas con login, recuperación o sincronización entre dispositivos. Borrar la cookie pierde el acceso a ese historial privado; no se debe ingresar información sensible. **Borrado y retención.** Cada visitante puede quitar una identidad de su biblioteca (`DELETE /api/people/:id`, borra el vínculo y sus preguntas privadas sobre esa persona) o borrar todo su historial y su sesión (`DELETE /api/session`, desde "Cómo funciona"). El informe público no se borra: es caché compartida con otros visitantes. Al vencer la sesión (90 días) un proceso diario elimina automáticamente su biblioteca y sus preguntas; las tareas terminadas se limpian a los 7 días. Una identidad que nadie guarda deja de actualizarse en segundo plano.
 
 Las cuentas con Google cubren la publicación en internet (ver más abajo). Falta redactar los términos de uso y la política de privacidad.
 
@@ -45,7 +45,7 @@ El servidor no arranca con una configuración insegura. Para escuchar fuera del 
 | `BIND_HOST` | `0.0.0.0`, o la dirección que pida el alojamiento |
 | `GOOGLE_CLIENT_ID` y `GOOGLE_CLIENT_SECRET` | Credenciales de un cliente OAuth "Aplicación web" de Google Cloud, guardadas como secretos del alojamiento. Su URI de redirección autorizada es `APP_ORIGIN` + `/api/login/callback` |
 
-- Con esas credenciales, toda la API exige una cuenta; solo quedan abiertos `/api/health`, `/api/access` y el ingreso. No hay contraseñas propias. Se guardan el correo y un identificador derivado del de Google. La sesión dura 30 días; vencer no borra los datos de la cuenta. Cada persona puede borrar su cuenta y sus datos desde "Metodología y privacidad".
+- Con esas credenciales, toda la API exige una cuenta; solo quedan abiertos `/api/health`, `/api/access` y el ingreso. No hay contraseñas propias. Se guardan el correo y un identificador derivado del de Google. La sesión dura 30 días; vencer no borra los datos de la cuenta. Cada persona puede borrar su cuenta y sus datos desde "Cómo funciona".
 - Los informes son una caché compartida: quien registra la misma identidad ve el mismo informe. La biblioteca y las preguntas son privadas de cada cuenta.
 - Topes en 24 horas, con PostgreSQL: `ACCOUNT_CALLS_PER_DAY` por cuenta (12) y `GEMINI_MAX_CALLS_PER_DAY` entre todas (200), además del tope por hora. Investigar una persona usa 4 consultas. Borrar la cuenta y volver a entrar no reinicia el tope.
 - Lo guardado antes en una sesión anónima local no se traslada a una cuenta.
