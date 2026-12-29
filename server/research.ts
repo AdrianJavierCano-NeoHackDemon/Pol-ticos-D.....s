@@ -3,6 +3,7 @@ import {
   SECTION_IDS, PROMPT_VERSION, HISTORY_PAGE, cleanText, normalize, type SectionId, type Identity, type Person,
   type PersonView, type Snapshot, type ProviderResult, type Freshness, type ResearchResult, type VersionsPage,
 } from '../shared/contracts.js';
+import { blackout } from '../shared/polls.js';
 import type { CallBudget, Store } from './storage.js';
 import { identityId } from './store.js';
 import { validateResult } from './evidence.js';
@@ -10,12 +11,12 @@ import { diagnosticFrom, DEFERRABLE_CODES } from './errors.js';
 
 export interface ProviderRequest {
   identity: Identity; section?: SectionId; question?: string;
-  previous?: Snapshot; since: string | null;
+  previous?: Snapshot; since: string | null; pollBlackout?: boolean;
 }
 export interface Provider { model: string; research(request: ProviderRequest): Promise<ProviderResult> }
 export const TTL_MS: Record<SectionId, number> = {
   profile: 30 * 86400000, assets: 7 * 86400000, legal: 86400000,
-  transparency: 7 * 86400000, interests: 7 * 86400000, funding: 7 * 86400000, decisions: 7 * 86400000,
+  transparency: 7 * 86400000, interests: 7 * 86400000, funding: 7 * 86400000, decisions: 7 * 86400000, polls: 2 * 86400000,
 };
 const QUESTION_TTL = 86400000;
 const MAX_SAVED = 200;
@@ -28,14 +29,18 @@ export class ResearchService {
     return snapshot.promptVersion === PROMPT_VERSION && snapshot.model === this.provider.model &&
       Date.parse(snapshot.expiresAt) > this.now() ? 'fresh' : 'stale';
   }
+  async pollBlackout() { return blackout(await this.store.polls.elections(), this.now()); }
   /** `skipSaved` es para el proceso interno de actualización, que opera sobre la caché pública sin sesión. */
   async view(id: string, owner = 'local', options: { historyLimit?: number; skipSaved?: boolean } = {}): Promise<PersonView> {
     if (!options.skipSaved && !await this.store.isSaved(id, owner)) throw Object.assign(new Error('Identidad no encontrada'), { status: 404 });
     const p = await this.store.get(id, owner, options.historyLimit ?? HISTORY_PAGE);
     if (!p) throw Object.assign(new Error('Identidad no encontrada'), { status: 404 });
     p.questions = Object.fromEntries(Object.entries(p.questions).filter(([key]) => key.startsWith(owner + ':')).map(([key, value]) => [key.slice(owner.length + 1), value]));
-    return { ...p,
-      freshness: Object.fromEntries(SECTION_IDS.map(s => [s, this.freshness(p.sections[s]?.at(-1))])) as PersonView['freshness'],
+    const veda = await this.pollBlackout();
+    if (veda) { delete p.sections.polls; delete p.historyTotals?.polls; delete p.lastErrors.polls; }
+    return { ...p, pollBlackout: veda,
+      // Durante la veda la sección figura al día para que nadie gaste una consulta que se va a rechazar.
+      freshness: Object.fromEntries(SECTION_IDS.map(s => [s, veda && s === 'polls' ? 'fresh' : this.freshness(p.sections[s]?.at(-1))])) as PersonView['freshness'],
       questionFreshness: Object.fromEntries(Object.entries(p.questions).map(([key, q]) => [key, this.freshness(q.versions.at(-1))])),
     };
   }
@@ -48,8 +53,10 @@ export class ResearchService {
   async list(owner = 'local') {
     return (await this.store.summaries(owner)).sort((a, b) => a.identity.fullName.localeCompare(b.identity.fullName));
   }
-  private snapshot(result: ProviderResult, ttl: number): Snapshot {
+  private snapshot(result: ProviderResult, ttl: number, section?: SectionId): Snapshot {
     const validated = validateResult(cleanText(result));
+    // La veda retira la sección de encuestas entera: una ficha en otro tema quedaría a la vista.
+    if (section !== 'polls') for (const finding of validated.content.findings) finding.poll = null;
     return { ...validated, revision: randomUUID(), updatedAt: new Date(this.now()).toISOString(),
       expiresAt: new Date(this.now() + ttl).toISOString(), promptVersion: PROMPT_VERSION };
   }
@@ -70,6 +77,7 @@ export class ResearchService {
         // El bloqueo del almacén sigue evitando consultas simultáneas de la misma sección.
         await this.once(owner + ':' + id + ':' + section, () => this.store.withLock(id + ':' + section, async () => {
           const current = await view();
+          if (section === 'polls' && current.pollBlackout) throw Object.assign(new Error('Veda electoral'), { code: 'POLL_BLACKOUT' });
           const changedWhileWaiting = current.sections[section]?.at(-1)?.revision !== initial.sections[section]?.at(-1)?.revision;
           if ((!force || changedWhileWaiting) && current.freshness[section] === 'fresh') { reused.push(section); return; }
           const previous = current.sections[section]?.at(-1);
@@ -77,7 +85,7 @@ export class ResearchService {
             const result = await this.store.withProviderPermit(owner, this.budget, () => this.provider.research({
               identity: current.identity, section, previous, since: previous?.updatedAt ?? null,
             }));
-            const snapshot = this.snapshot(result, TTL_MS[section]);
+            const snapshot = this.snapshot(result, TTL_MS[section], section);
             await this.store.update(id, p => {
               (p.sections[section] ??= []).push(snapshot); delete p.lastErrors[section];
             });
@@ -109,7 +117,7 @@ export class ResearchService {
         throw Object.assign(new Error('Límite de 100 preguntas guardadas por identidad alcanzado'), { status: 400 });
       const previous = current.questions[key]?.versions.at(-1);
       try {
-        const result = await this.store.withProviderPermit(owner, this.budget, () => this.provider.research({ identity: current.identity, question, previous, since: previous?.updatedAt ?? null }));
+        const result = await this.store.withProviderPermit(owner, this.budget, () => this.provider.research({ identity: current.identity, question, previous, since: previous?.updatedAt ?? null, pollBlackout: !!current.pollBlackout }));
         const snapshot = this.snapshot(result, QUESTION_TTL);
         await this.store.update(id, p => {
           const entry = p.questions[owner + ':' + key] ??= { question, versions: [] };
@@ -128,6 +136,7 @@ export class ResearchService {
   /** Versiones anteriores de una sección, por páginas. Solo para identidades guardadas por la sesión. */
   async versions(id: string, section: SectionId, owner: string, before?: string, limit = HISTORY_PAGE): Promise<VersionsPage> {
     if (!await this.store.isSaved(id, owner)) throw Object.assign(new Error('Identidad no encontrada'), { status: 404 });
+    if (section === 'polls' && await this.pollBlackout()) return { versions: [], hasMore: false };
     return this.store.versions(id, section, before, limit);
   }
   /** Quita una identidad de la biblioteca de la sesión junto con sus preguntas privadas. */
@@ -152,6 +161,7 @@ export function publicError(error: unknown): string {
     GEMINI_OUTPUT_JSON: 'Gemini respondió con texto que no es JSON válido. No se guardó como informe.',
     GEMINI_OUTPUT_SCHEMA: 'La respuesta de Gemini no cumple la estructura requerida. No se guardó como informe.',
     GEMINI_LOCAL_QUEUE: 'La cola local del proveedor está llena. No se envió esta consulta.',
+    POLL_BLACKOUT: 'Durante la veda electoral no se buscan ni se muestran encuestas.',
     PROVIDER_BUSY: 'Hay mucha gente investigando en este momento. Probá de nuevo en unos minutos; lo que ya se encontró quedó guardado.',
     ACCOUNT_HOURLY_BUDGET: 'Usaste tu parte de consultas de esta hora. Los informes guardados siguen disponibles; probá de nuevo en un rato.',
     LIBRARY_FULL: 'Tu biblioteca llegó al máximo de ' + MAX_SAVED + ' personas. Quitá alguna para agregar otra.',

@@ -4,10 +4,11 @@ import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { PROJECT_ROOT } from './paths.js';
 import { identitySchema, SECTION_IDS, type Identity, type Person, type SectionId, type Snapshot, type VersionsPage } from '../shared/contracts.js';
+import { BATCH } from '../shared/polls.js';
 import { identityId } from './store.js';
 import { SYSTEM_OWNER } from './storage.js';
 import type { Account } from './google.js';
-import type { CallBudget, ForgetResult, Job, JobStore, PurgeResult, StaleQuery, Store } from './storage.js';
+import type { CallBudget, ForgetResult, Job, JobStore, PollStore, PurgeResult, StaleQuery, Store } from './storage.js';
 /** Consultas simultáneas a la IA, en total y por cuenta: una sola persona no ocupa todos los lugares. */
 const CONCURRENT = 4, OWNER_CONCURRENT = 2;
 /** Alcanza para completar todos los temas de una persona aunque la IA responda lento. */
@@ -287,6 +288,7 @@ export class PostgresStore implements Store {
       JOIN saved_people saved ON saved.person_id = latest.person_id
       WHERE ((latest.snapshot->>'expiresAt')::timestamptz <= $1::timestamptz
              OR latest.snapshot->>'promptVersion' IS DISTINCT FROM $3 OR latest.snapshot->>'model' IS DISTINCT FROM $4)
+        AND NOT ($7::boolean AND latest.section='polls')
         AND NOT EXISTS (SELECT 1 FROM section_errors e WHERE e.person_id=latest.person_id AND e.section=latest.section
                         AND (e.error->>'at')::timestamptz > $2::timestamptz)
         AND NOT EXISTS (SELECT 1 FROM research_jobs j WHERE j.person_id=latest.person_id AND j.section=latest.section
@@ -295,7 +297,7 @@ export class PostgresStore implements Store {
                         AND f.status='failed' AND f.updated_at > $6::timestamptz)
       GROUP BY latest.person_id, latest.section
       ORDER BY count(*) DESC, latest.person_id, latest.section
-      LIMIT $5::int`, [query.nowIso, query.errorCutoffIso, query.promptVersion, query.model, query.limit, query.failedCutoffIso]))
+      LIMIT $5::int`, [query.nowIso, query.errorCutoffIso, query.promptVersion, query.model, query.limit, query.failedCutoffIso, query.skipPolls ?? false]))
       .rows.map(row => ({ personId: row.person_id as string, section: row.section as SectionId })),
     enqueue: async (items, nowIso) => {
       if (!items.length) return 0;
@@ -327,6 +329,37 @@ export class PostgresStore implements Store {
         attempts = GREATEST(0, attempts - CASE WHEN $4 THEN 0 ELSE 1 END), updated_at=$5::timestamptz WHERE id=$1`, [id, runAtIso, message.slice(0, 500), countAttempt, nowIso]);
     },
     fail: async (id, message, nowIso) => { await this.pool.query("UPDATE research_jobs SET status='failed', lease_expires_at=NULL, last_error=$2, updated_at=$3::timestamptz WHERE id=$1", [id, message.slice(0, 500), nowIso]); },
+  };
+  readonly polls: PollStore = {
+    list: async () => (await this.pool.query(`
+      SELECT p.id, p.office, p.jurisdiction, p.created_at, p.closes_at,
+        json_agg(json_build_object('id',o.id,'name',o.name,'party',o.party,'votes',o.votes,'shown',o.shown) ORDER BY o.position) AS options
+      FROM polls p JOIN poll_options o ON o.poll_id=p.id GROUP BY p.id ORDER BY p.created_at DESC, p.id`)).rows
+      .map(r => ({ id: r.id, office: r.office, jurisdiction: r.jurisdiction, createdAt: r.created_at.toISOString(), closesAt: r.closes_at.toISOString(), options: r.options })),
+    create: async poll => { await this.pool.query(`
+      WITH created AS (INSERT INTO polls(id,office,jurisdiction,created_at,closes_at) VALUES($1,$2,$3,$4,$5) RETURNING id)
+      INSERT INTO poll_options(id,poll_id,position,name,party)
+      SELECT o.id, created.id, o.position, o.name, o.party FROM created, unnest($6::uuid[],$7::text[],$8::text[]) WITH ORDINALITY AS o(id,name,party,position)`,
+      [poll.id, poll.office, poll.jurisdiction, poll.createdAt, poll.closesAt, poll.options.map(o => o.id), poll.options.map(o => o.name), poll.options.map(o => o.party)]); },
+    close: async (id, nowIso) => (await this.pool.query('UPDATE polls SET closes_at=$2 WHERE id=$1 AND closes_at>$2::timestamptz', [id, nowIso])).rowCount === 1,
+    remove: async id => (await this.pool.query('DELETE FROM polls WHERE id=$1', [id])).rowCount === 1,
+    voted: async marks => (await this.pool.query('SELECT mark FROM poll_voters WHERE mark = ANY($1::text[])', [marks])).rows.map(r => r.mark as string),
+    vote: async (id, option, mark, nowIso) => {
+      const client = await this.pool.connect();
+      try {
+        await client.query('BEGIN');
+        // Bloquea la fila: un cierre simultáneo espera, y ningún voto entra después de cerrar.
+        const poll = (await client.query('SELECT closes_at > $2::timestamptz AS open FROM polls WHERE id=$1 FOR UPDATE', [id, nowIso])).rows[0];
+        let result: 'ok' | 'already' | 'closed' | 'missing' = !poll ? 'missing' : !poll.open ? 'closed' : 'ok';
+        if (result === 'ok' && !(await client.query('INSERT INTO poll_voters(mark,poll_id) VALUES($1,$2) ON CONFLICT DO NOTHING', [mark, id])).rowCount) result = 'already';
+        if (result === 'ok' && !(await client.query('UPDATE poll_options SET votes=votes+1 WHERE id=$1 AND poll_id=$2', [option, id])).rowCount) result = 'missing';
+        if (result === 'ok') await client.query('UPDATE poll_options SET shown=votes WHERE poll_id=$1 AND (SELECT sum(votes) FROM poll_options WHERE poll_id=$1) % $2 = 0', [id, BATCH]);
+        await client.query(result === 'ok' ? 'COMMIT' : 'ROLLBACK'); return result;
+      } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
+    },
+    elections: async () => (await this.pool.query('SELECT id,name,date FROM elections ORDER BY date,id')).rows,
+    addElection: async e => { await this.pool.query('INSERT INTO elections(id,name,date) VALUES($1,$2,$3)', [e.id, e.name, e.date]); },
+    removeElection: async id => (await this.pool.query('DELETE FROM elections WHERE id=$1', [id])).rowCount === 1,
   };
   async close() { await this.pool.end(); }
 }

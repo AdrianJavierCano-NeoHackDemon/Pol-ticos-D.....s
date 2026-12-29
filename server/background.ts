@@ -58,6 +58,7 @@ export class BackgroundWorker {
       nowIso: new Date(now).toISOString(), errorCutoffIso: new Date(now - this.o.errorCooldownMs).toISOString(),
       failedCutoffIso: new Date(now - this.o.failedCooldownMs).toISOString(),
       promptVersion: PROMPT_VERSION, model: this.service.provider.model, limit: this.o.batch,
+      skipPolls: !!await this.service.pollBlackout(),
     });
     return jobs.enqueue(stale, new Date(now).toISOString());
   }
@@ -75,7 +76,7 @@ export class BackgroundWorker {
         const run = await this.service.research(job.personId, [job.section as SectionId], false, SYSTEM_OWNER, true);
         failure = run.errors[0];
       } catch (error) { failure = { message: error instanceof Error ? error.message : 'Error desconocido' }; }
-      if (!failure) { await jobs.complete(job.id, this.iso); result.done++; }
+      if (!failure || failure.code === 'POLL_BLACKOUT') { await jobs.complete(job.id, this.iso); result.done++; }
       else if (failure.code && PERMANENT.has(failure.code)) { await jobs.fail(job.id, failure.message, this.iso); result.failed++; }
       else if (failure.code && DEFERRABLE_CODES.has(failure.code)) {
         await jobs.retry(job.id, new Date(this.service.now() + this.o.deferMs).toISOString(), false, failure.message, this.iso); result.deferred++;

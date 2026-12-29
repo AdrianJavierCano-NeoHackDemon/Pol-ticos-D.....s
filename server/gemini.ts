@@ -35,7 +35,15 @@ status=investigation), charged (imputación, procesamiento o elevación a juicio
 no firme), final (condena o sanción firme), closed (absolución, sobreseimiento, desestimación o archivo).
 Una crítica política, una opinión o una promesa incumplida no es un antecedente: record=null.
 En Situación judicial, si las fuentes permiten afirmar que no hay causas conocidas, informalo como hallazgo con record=null;
-si no alcanzan para saberlo, evidence=insufficient.`;
+si no alcanzan para saberlo, evidence=insufficient.
+Campo poll: completalo SOLO en Encuestas y sondeos; en las demás secciones poll=null y no menciones encuestas.
+Ahí buscá encuestas electorales y de imagen ya publicadas que incluyan a la persona, de la más nueva a la más vieja, de todas las
+encuestadoras que encuentres, le vayan bien o mal. Un hallazgo por encuesta: status=public_record, record=null, eventDate=último día
+del trabajo de campo si consta. pollster: quién la hizo. sponsor: quién la encargó o pagó. fieldwork: fechas del trabajo de campo.
+sample: cantidad de casos. margin: margen de error en puntos. Lo que la fuente no diga va null; no lo estimes.
+results: los porcentajes publicados de todos los medidos en esa pregunta, sin recalcular ni promediar. text: qué se preguntó, dónde y a quiénes.
+No pronostiques resultados ni digas quién va a ganar. Si no hay encuestas publicadas, evidence=insufficient.
+Si pollBlackout=true rige la veda electoral: no informes encuestas, sondeos ni proyecciones.`;
 
 export function groundingFrom(response: GenerateContentResponse, resolved: ReadonlyMap<string, string> = new Map()): Grounding {
   const metadata = response.candidates?.[0]?.groundingMetadata;
@@ -83,7 +91,7 @@ export class GeminiProvider implements Provider {
           identity: request.identity,
           task: request.section ? SECTION_LABELS[request.section] : 'Responder pregunta específica con evidencia',
           question: request.question ?? null,
-          checkedAt: new Date().toISOString(), changedSince: request.since,
+          checkedAt: new Date().toISOString(), changedSince: request.since, pollBlackout: request.pollBlackout ?? false,
           previous: request.previous ? {
             updatedAt: request.previous.updatedAt,
             content: request.previous.content,

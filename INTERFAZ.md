@@ -6,7 +6,8 @@ Pensada para cualquier persona, sin conocimientos previos, en computadora y celu
 - **Mis personas**: lista guardada con búsqueda local. Sin personas guardadas, muestra directamente el formulario para agregar la primera.
 - **Informe**: un tema por vez, con pestañas de medidor, fuentes y preguntas privadas. Cada botón que consulta a Gemini dice cuántas consultas usa como máximo; si no hay nada vencido, no se ofrece actualizar todo.
 - **Comparar**: de 2 a 3 personas de la lista, con veredicto por reglas, medidor y resumen por tema. Abrirla no gasta consultas.
-- **Cómo funciona**: etiquetas, límites, vigencia, privacidad y borrado de datos.
+- **Encuestas** (`src/Polls.tsx`): votación, resultados y administración. Las publicadas por consultoras van en el informe y en la comparación.
+- **Ayuda**: etiquetas, límites, vigencia, privacidad y borrado de datos.
 - **Responsabilidad e imparcialidad** (`src/Legal.tsx`): descargo y declaración, enlazados al pie de cada pantalla y visibles antes de entrar. El aviso corto también encabeza el informe descargado. Es un borrador: falta la revisión de un abogado.
 
 Criterios: denuncia, investigación y sentencia se distinguen por texto e ícono además del color; botones de al menos 44 px; se respeta la preferencia de reducir movimiento.

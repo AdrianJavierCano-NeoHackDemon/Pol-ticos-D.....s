@@ -7,6 +7,7 @@ import { ResearchService } from './research.js';
 import { GeminiProvider } from './gemini.js';
 import { createApp } from './app.js';
 import { publicationSettings } from './access.js';
+import { adminEmails } from './polls.js';
 import { GoogleLogin } from './google.js';
 import { BackgroundWorker, backgroundSettings } from './background.js';
 
@@ -16,7 +17,7 @@ config({ path: path.join(root, '.env.local'), quiet: true });
 config({ path: path.join(root, '.env'), quiet: true });
 const port = Number(process.env.PORT || 3001);
 const maxCalls = Number(process.env.GEMINI_MAX_CALLS_PER_HOUR || 60);
-const day = Number(process.env.GEMINI_MAX_CALLS_PER_DAY || 200), accountDay = Number(process.env.ACCOUNT_CALLS_PER_DAY || 21);
+const day = Number(process.env.GEMINI_MAX_CALLS_PER_DAY || 200), accountDay = Number(process.env.ACCOUNT_CALLS_PER_DAY || 24);
 if (![day, accountDay].every(value => Number.isInteger(value) && value > 0)) throw new Error('Topes diarios inválidos');
 const concurrent = Number(process.env.GEMINI_MAX_CONCURRENT || 4);
 if (!Number.isInteger(concurrent) || concurrent < 1 || concurrent > 20) throw new Error('GEMINI_MAX_CONCURRENT debe ser un entero entre 1 y 20');
@@ -37,7 +38,7 @@ const { batch, intervalMs } = backgroundSettings(process.env);
 const worker = new BackgroundWorker(service, { refresh, batch });
 const app = createApp(service, {
   staticDir: production ? path.join(root, 'dist') : undefined,
-  allowedOrigins: network.origins, secureCookies: network.secure, google: network.google && new GoogleLogin(network.google), trustProxy: network.trustProxy,
+  allowedOrigins: network.origins, secureCookies: network.secure, google: network.google && new GoogleLogin(network.google), trustProxy: network.trustProxy, admins: adminEmails(process.env.ADMIN_EMAILS),
 });
 const server = app.listen(port, network.host, () => {
   console.log('Monitor: http://' + network.host + ':' + port + (network.google ? ' · cuentas con Google' : ' · sin cuentas, solo este equipo'));

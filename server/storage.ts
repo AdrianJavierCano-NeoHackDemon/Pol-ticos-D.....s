@@ -1,4 +1,5 @@
 import type { Account } from './google.js';
+import type { Election, StoredPoll } from '../shared/polls.js';
 import type { Identity, Person, PersonSummary, SectionId, Snapshot, VersionsPage } from '../shared/contracts.js';
 
 /** Dueño interno de las llamadas en segundo plano: comparte el tope por dueño del presupuesto horario. */
@@ -8,7 +9,7 @@ export interface CallBudget { hour: number; day?: number; accountDay?: number; /
 export interface PurgeResult { sessions: number; savedPeople: number; questions: number; jobs: number }
 export interface ForgetResult { savedPeople: number; questions: number }
 export interface Job { id: string; personId: string; section: SectionId; attempts: number }
-export interface StaleQuery { nowIso: string; errorCutoffIso: string; failedCutoffIso: string; promptVersion: string; model: string; limit: number }
+export interface StaleQuery { nowIso: string; errorCutoffIso: string; failedCutoffIso: string; promptVersion: string; model: string; limit: number; /** Durante la veda no se actualizan encuestas. */ skipPolls?: boolean }
 
 /** Cola duradera de tareas de actualización. Solo la implementa PostgreSQL. */
 export interface JobStore {
@@ -23,6 +24,19 @@ export interface JobStore {
   fail(id: string, message: string, nowIso: string): Promise<void>;
 }
 
+export interface PollStore {
+  list(): Promise<StoredPoll[]>;
+  create(poll: StoredPoll): Promise<void>;
+  close(id: string, nowIso: string): Promise<boolean>;
+  remove(id: string): Promise<boolean>;
+  /** De las marcas dadas, las que ya votaron. */
+  voted(marks: string[]): Promise<string[]>;
+  /** Suma el voto y registra la marca en una sola operación. */
+  vote(poll: string, option: string, mark: string, nowIso: string): Promise<'ok' | 'already' | 'closed' | 'missing'>;
+  elections(): Promise<Election[]>;
+  addElection(election: Election): Promise<void>;
+  removeElection(id: string): Promise<boolean>;
+}
 export interface Store {
   /** `historyLimit` acota las versiones por sección a las más recientes y completa `historyTotals`. */
   get(id: string, owner?: string, historyLimit?: number): Promise<Person | undefined>;
@@ -47,6 +61,7 @@ export interface Store {
   withLock<T>(key: string, task: () => Promise<T>, waitMs?: number): Promise<T>;
   withProviderPermit<T>(owner: string, budget: CallBudget, task: () => Promise<T>): Promise<T>;
   readonly jobs?: JobStore;
+  readonly polls: PollStore;
   close(): Promise<void>;
 }
 export type { Snapshot };

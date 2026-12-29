@@ -4,15 +4,17 @@ import { randomUUID, createHash, randomBytes } from 'node:crypto';
 import { identitySchema, normalize, type Identity, type Person, type SectionId, type VersionsPage } from '../shared/contracts.js';
 
 import type { Account } from './google.js';
-import type { CallBudget, ForgetResult, PurgeResult, Store } from './storage.js';
-interface Database { schemaVersion: 1; people: Record<string, Person>; saved: Record<string, string[]>; sessions: Record<string, { owner: string; expiresAt: number }>; accounts: Record<string, { email: string }> }
+import { BATCH, type Election, type StoredPoll } from '../shared/polls.js';
+import type { CallBudget, ForgetResult, PollStore, PurgeResult, Store } from './storage.js';
+interface Database { schemaVersion: 1; people: Record<string, Person>; saved: Record<string, string[]>; sessions: Record<string, { owner: string; expiresAt: number }>; accounts: Record<string, { email: string }>;
+  polls: StoredPoll[]; voters: Record<string, string>; elections: Election[] }
 export const identityId = (identity: Identity) => createHash('sha256')
   .update(JSON.stringify([identity.fullName, identity.jurisdiction, identity.discriminator].map(normalize))).digest('hex');
 
 export class FileStore implements Store {
   /** Sin cola duradera: las actualizaciones en segundo plano requieren PostgreSQL. */
   readonly jobs = undefined;
-  private db: Database = { schemaVersion: 1, people: {}, saved: {}, sessions: {}, accounts: {} };
+  private db: Database = { schemaVersion: 1, people: {}, saved: {}, sessions: {}, accounts: {}, polls: [], voters: {}, elections: [] };
   private queue: Promise<unknown> = Promise.resolve();
   private lock?: Awaited<ReturnType<typeof open>>;
   private constructor(readonly directory: string) {}
@@ -43,7 +45,7 @@ export class FileStore implements Store {
             !Number.isInteger(person.version) || !person.sections || !person.questions || !person.lastErrors)
           throw new Error('Identidad o estructura de almacén inválida');
       }
-      store.db = { ...parsed, saved: parsed.saved ?? {}, sessions: parsed.sessions ?? {}, accounts: parsed.accounts ?? {} };
+      store.db = { ...parsed, saved: parsed.saved ?? {}, sessions: parsed.sessions ?? {}, accounts: parsed.accounts ?? {}, polls: parsed.polls ?? [], voters: parsed.voters ?? {}, elections: parsed.elections ?? [] };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { await store.close(); throw error; }
     }
@@ -187,6 +189,32 @@ export class FileStore implements Store {
     this.queue = operation.catch(() => {});
     return operation;
   }
+  readonly polls: PollStore = {
+    list: async () => structuredClone(this.db.polls).reverse(),
+    create: poll => this.mutate(db => { db.polls.push(poll); }),
+    close: (id, nowIso) => this.mutate(db => {
+      const poll = db.polls.find(p => p.id === id && p.closesAt > nowIso); if (poll) poll.closesAt = nowIso;
+      return !!poll;
+    }),
+    remove: id => this.mutate(db => {
+      const before = db.polls.length; db.polls = db.polls.filter(p => p.id !== id);
+      for (const [mark, poll] of Object.entries(db.voters)) if (poll === id) delete db.voters[mark];
+      return db.polls.length < before;
+    }),
+    voted: async marks => marks.filter(mark => mark in this.db.voters),
+    vote: (id, option, mark, nowIso) => this.mutate(db => {
+      const poll = db.polls.find(p => p.id === id), chosen = poll?.options.find(o => o.id === option);
+      if (!poll || !chosen) return 'missing';
+      if (poll.closesAt <= nowIso) return 'closed';
+      if (mark in db.voters) return 'already';
+      db.voters[mark] = id; chosen.votes++;
+      if (poll.options.reduce((sum, o) => sum + o.votes, 0) % BATCH === 0) for (const o of poll.options) o.shown = o.votes;
+      return 'ok';
+    }),
+    elections: async () => structuredClone(this.db.elections).sort((a, b) => a.date.localeCompare(b.date)),
+    addElection: election => this.mutate(db => { db.elections.push(election); }),
+    removeElection: id => this.mutate(db => { const before = db.elections.length; db.elections = db.elections.filter(e => e.id !== id); return db.elections.length < before; }),
+  };
   async close() {
     await this.queue;
     if (this.lock) {

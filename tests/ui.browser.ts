@@ -124,7 +124,7 @@ test('UI real con PostgreSQL y Gemini simulado: guardar, cachear, cambiar identi
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'sin desborde horizontal');
   await openLibrary(); await page.screenshot({ path: path.join(output, 'politicos-movil-lista.png') });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'lista sin desborde');
-  await page.getByRole('button', { name: 'Cómo funciona' }).click();
+  await page.getByRole('button', { name: 'Ayuda' }).click();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'ayuda sin desborde');
   const contextB = await browser.newContext();
   const privatePage = await contextB.newPage(); await privatePage.goto('http://127.0.0.1:' + port);

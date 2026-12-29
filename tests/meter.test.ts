@@ -7,9 +7,9 @@ type Finding = Content['findings'][number];
 const statusFor: Record<CaseStage, Finding['status']> = { reported: 'allegation', investigated: 'investigation', charged: 'investigation', sanctioned: 'judgment', final: 'judgment', closed: 'judgment' };
 const entry = (caseName: string, stage: CaseStage, options: { matter?: CaseMatter; date?: string | null; status?: Finding['status']; urls?: string[] } = {}): Finding => ({
   text: 'Hallazgo ficticio.', status: options.status ?? statusFor[stage], sourceUrls: options.urls ?? ['https://example.org/' + stage], eventDate: options.date ?? null,
-  record: { caseName, matter: options.matter ?? 'corruption', stage },
+  record: { caseName, matter: options.matter ?? 'corruption', stage }, poll: null,
 });
-const plain: Finding = { text: 'Las fuentes no registran causas.', status: 'public_record', sourceUrls: ['https://example.org/x'], eventDate: null, record: null };
+const plain: Finding = { text: 'Las fuentes no registran causas.', status: 'public_record', sourceUrls: ['https://example.org/x'], eventDate: null, record: null, poll: null };
 function person(legal: Finding[] | null, transparency: Finding[] | null = [plain], evidence: Content['evidence'] = 'partial', promptVersion = PROMPT_VERSION) {
   const snapshot = (findings: Finding[], level: Content['evidence']) => ({ promptVersion, updatedAt: '2026-12-01T00:00:00Z', content: { evidence: level, findings } }) as unknown as Snapshot;
   return { sections: { ...(legal && { legal: [snapshot(legal, evidence)] }), ...(transparency && { transparency: [snapshot(transparency, 'partial')] }) },
@@ -59,7 +59,7 @@ test('veredicto: exige datos de todos, admite empate y no depende del orden', ()
 });
 test('contrato: el antecedente es opcional al leer y no admite puntajes propuestos por la IA', () => {
   const base = { identityConfirmed: true, summary: 'x', evidence: 'partial', limitations: ['x'], sources: [] };
-  const { record: _, ...old } = plain;
+  const { record: _, poll: __, ...old } = plain;
   assert.equal(contentSchema.parse({ ...base, findings: [old] }).findings[0].record, null);
   assert.throws(() => contentSchema.parse({ ...base, findings: [{ ...plain, record: { caseName: 'Causa', matter: 'corruption', stage: 'final', points: 5 } }] }));
   assert.throws(() => contentSchema.parse({ ...base, score: 90, findings: [plain] }));

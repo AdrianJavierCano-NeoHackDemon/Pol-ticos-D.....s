@@ -1,3 +1,4 @@
+import type { Election, NewPoll, PollsPage } from '../../shared/polls';
 import type { Identity, PersonView, PersonSummary, SectionId, ResearchResult, VersionsPage } from '../../shared/contracts';
 export const ACCESS_LOST = 'access-lost';
 async function api<T>(url: string, data?: unknown, signal?: AbortSignal, method?: 'DELETE'): Promise<T> {
@@ -27,3 +28,10 @@ export const getVersions = (id: string, section: SectionId, before?: string) =>
   api<VersionsPage>('/people/' + encodeURIComponent(id) + '/sections/' + section + '/versions' + (before ? '?before=' + encodeURIComponent(before) : ''));
 export const forgetPerson = (id: string) => api<void>('/people/' + encodeURIComponent(id), undefined, undefined, 'DELETE');
 export const forgetEverything = () => api<void>('/session', undefined, undefined, 'DELETE');
+export const getPolls = () => api<PollsPage>('/polls');
+export const castVote = (id: string, option: string) => api<void>('/polls/' + id + '/vote', { option });
+export const createPoll = (poll: NewPoll) => api<void>('/polls', poll);
+export const closePoll = (id: string) => api<void>('/polls/' + id + '/close', {});
+export const deletePoll = (id: string) => api<void>('/polls/' + id, undefined, undefined, 'DELETE');
+export const addElection = (election: Omit<Election, 'id'>) => api<void>('/elections', election);
+export const removeElection = (id: string) => api<void>('/elections/' + id, undefined, undefined, 'DELETE');

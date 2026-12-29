@@ -8,7 +8,7 @@ const PARTIES = ['Partido Ficticio Rojo', 'Partido Ficticio Azul', 'Frente Ficti
 type Stage = 'reported' | 'charged' | 'final' | 'closed';
 const status = { reported: 'allegation', charged: 'investigation', final: 'judgment', closed: 'judgment' } as const;
 function person(fullName: string, party: string, stages: Stage[]): PersonView {
-  const findings: Content['findings'] = stages.map((stage, i) => ({ text: `Causa contra dirigente de ${party}.`, status: status[stage], sourceUrls: ['https://example.org/' + i], eventDate: null, record: { caseName: 'Expediente ' + i, matter: 'corruption', stage } }));
+  const findings: Content['findings'] = stages.map((stage, i) => ({ text: `Causa contra dirigente de ${party}.`, status: status[stage], sourceUrls: ['https://example.org/' + i], eventDate: null, record: { caseName: 'Expediente ' + i, matter: 'corruption', stage }, poll: null }));
   const snapshot = { promptVersion: PROMPT_VERSION, updatedAt: '2026-12-01T00:00:00Z', content: { evidence: 'partial', summary: party, findings } } as unknown as Snapshot;
   return { id: fullName, version: 1, createdAt: '', questions: {}, questionFreshness: {}, lastErrors: {}, identity: { fullName, jurisdiction: 'Mendoza', discriminator: 'Candidatura, ' + party },
     sections: { legal: [snapshot], transparency: [snapshot] }, freshness: Object.fromEntries(SECTION_IDS.map(s => [s, 'fresh'])) as PersonView['freshness'] };

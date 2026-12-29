@@ -23,6 +23,7 @@ export function Impartiality() {
       <li>El partido, el nombre y el cargo no entran en la cuenta. Con los mismos antecedentes, el puntaje es el mismo.</li>
       <li>La IA recibe las mismas instrucciones para todas las personas. Si escribís un partido, tiene indicado usarlo solo para identificar a la persona.</li>
       <li>Vos elegís a quién investigar y comparar. La aplicación no recomienda personas ni dice a quién votar.</li>
+      <li>Las encuestas se muestran aparte. No cambian el puntaje ni el veredicto.</li>
       <li>Las críticas políticas, las opiniones y las promesas incumplidas no restan puntos.</li>
     </ul>
     <p>Hay un límite que no podemos eliminar: los medios pueden tener su propia línea, algunas personas reciben más cobertura que otras y la IA puede equivocarse. Por eso cada antecedente muestra su fuente.</p>
