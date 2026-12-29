@@ -9,7 +9,7 @@ export interface CallBudget { hour: number; day?: number; accountDay?: number; /
 export interface PurgeResult { sessions: number; savedPeople: number; questions: number; jobs: number }
 export interface ForgetResult { savedPeople: number; questions: number }
 export interface Job { id: string; personId: string; section: SectionId; attempts: number }
-export interface StaleQuery { nowIso: string; errorCutoffIso: string; failedCutoffIso: string; promptVersion: string; model: string; limit: number; /** Durante la veda no se actualizan encuestas. */ skipPolls?: boolean }
+export interface StaleQuery { nowIso: string; errorCutoffIso: string; failedCutoffIso: string; promptVersion: string; model: string; limit: number; /** Durante la veda no se actualizan encuestas. */ skipPolls?: boolean; /** Nombres retirados (`nameKey`). */ withdrawn?: string[] }
 
 /** Cola duradera de tareas de actualización. Solo la implementa PostgreSQL. */
 export interface JobStore {
@@ -62,6 +62,10 @@ export interface Store {
   withProviderPermit<T>(owner: string, budget: CallBudget, task: () => Promise<T>): Promise<T>;
   readonly jobs?: JobStore;
   readonly polls: PollStore;
+  /** Fecha de retiro por `nameKey`. */
+  withdrawals(): Promise<Map<string, string>>;
+  withdraw(key: string, nowIso: string): Promise<void>;
+  restore(key: string): Promise<void>;
   close(): Promise<void>;
 }
 export type { Snapshot };

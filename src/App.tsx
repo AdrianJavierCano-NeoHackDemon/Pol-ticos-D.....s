@@ -4,12 +4,12 @@ import {
   BASE_SECTIONS, EXTRA_SECTIONS, SECTION_IDS, SECTION_LABELS, LEGAL_LABELS, normalize,
   type Identity, type PersonSummary, type PersonView, type Snapshot, type SectionId, type Freshness,
 } from '../shared/contracts';
-import { listPeople, createPerson, getPerson, researchPerson, askQuestion, getVersions, forgetPerson, forgetEverything } from './services/geminiService';
+import { listPeople, createPerson, getPerson, researchPerson, askQuestion, getVersions, forgetPerson, forgetEverything, setWithdrawn } from './services/geminiService';
 import { SelectionGuard } from './selection';
 import { measure, STAGES } from '../shared/meter';
 import { Compare } from './Compare';
 import { LegalPage, NOTICE } from './Legal';
-import { MeterPanel, MeterRules } from './Meter';
+import { MeterPanel, MeterRules, WithdrawnNote } from './Meter';
 import { BlackoutNote, Polls, PollsNote, PublishedPollCard } from './Polls';
 import { date, day, evidenceLabel, plainDate, queries } from './format';
 
@@ -58,7 +58,7 @@ function History({ versions, total, onMore, loadingMore }: { versions: Snapshot[
     {missing > 0 && onMore && <button className="text-button load-older" disabled={loadingMore} onClick={onMore}>{loadingMore ? 'Cargando…' : 'Cargar versiones anteriores (' + missing + ' más)'}</button>}
   </details>;
 }
-export default function App({ email, onLogout }: { email?: string; onLogout?: () => void }) {
+export default function App({ email, admin, onLogout }: { email?: string; admin?: boolean; onLogout?: () => void }) {
   const [people, setPeople] = useState<PersonSummary[]>([]);
   const [filter, setFilter] = useState('');
   const [identity, setIdentity] = useState<Identity>({ fullName: '', jurisdiction: 'Mendoza, Argentina', discriminator: '' });
@@ -169,6 +169,14 @@ export default function App({ email, onLogout }: { email?: string; onLogout?: ()
       gate.current.select('forgotten'); setPerson(null); setSelectedId(''); setView('library'); setNotice('Persona quitada de tu lista.');
       await refreshList();
     } catch (e) { setError((e as Error).message); }
+  }
+  async function withdraw(withdrawn: boolean) {
+    if (!person || busy) return;
+    if (!window.confirm(withdrawn ? '¿Retirar el informe de "' + person.identity.fullName + '"? Dejan de verlo todas las cuentas y no se puede volver a generar. Alcanza a cualquier persona cargada con ese mismo nombre, aunque sea otra. Podés reponerlo después.'
+      : '¿Reponer el informe de "' + person.identity.fullName + '"? Vuelve a verse y a poder actualizarse para todas las cuentas.')) return;
+    const token = gate.current.issue('load'); setError(''); setNotice('');
+    try { const p = await setWithdrawn(person.id, withdrawn); if (gate.current.accept(token, p)) { setPerson(p); setReportTab('report'); setNotice(withdrawn ? 'Informe retirado.' : 'Informe repuesto.'); } }
+    catch (e) { if (gate.current.current(token)) setError((e as Error).message); }
   }
   async function forgetAll() {
     if (!window.confirm((onLogout ? '¿Borrar tu cuenta y todo tu historial?' : '¿Borrar todo tu historial en este navegador?') + ' Se eliminan tu lista, tus preguntas privadas y tu sesión. No se puede deshacer.')) return;
@@ -286,13 +294,14 @@ export default function App({ email, onLogout }: { email?: string; onLogout?: ()
         {person && <>
           <section className="person-header">
             <div className="person-heading"><div><h1>{person.identity.fullName}</h1><p>{person.identity.discriminator}</p><p className="muted">{person.identity.jurisdiction}</p></div>
-              <div className="header-actions"><button className="secondary" onClick={downloadReport} disabled={!completedSections}><Download size={16} aria-hidden="true" /> Descargar informe</button><button className="secondary" onClick={() => void forget()} disabled={busy}><Trash2 size={16} aria-hidden="true" /> Quitar de mi lista</button></div></div>
-            <div className="actions">
+              <div className="header-actions"><button className="secondary" onClick={downloadReport} disabled={!completedSections}><Download size={16} aria-hidden="true" /> Descargar informe</button><button className="secondary" onClick={() => void forget()} disabled={busy}><Trash2 size={16} aria-hidden="true" /> Quitar de mi lista</button>{admin && <button className="danger" onClick={() => void withdraw(!person.withdrawnAt)} disabled={busy}>{person.withdrawnAt ? 'Reponer informe' : 'Retirar informe'}</button>}</div></div>
+            {!person.withdrawnAt && <div className="actions">
               {pendingSections.length > 0 || busy ? <button disabled={busy} onClick={() => void research(requested)}><RefreshCw size={16} className={busy ? 'spin' : undefined} aria-hidden="true" /> {busy ? 'Buscando…' : completedSections ? 'Actualizar informe' : 'Investigar'}</button> : <span className="up-to-date"><Check size={17} aria-hidden="true" /> Informe al día</span>}
               {completedSections > 0 && pendingExtra.length > 0 && <button className="secondary" disabled={busy} onClick={() => void research(pendingExtra)}>Sumar vínculos, financiamiento, decisiones y encuestas</button>}
               <span className="muted">{busy ? 'Puede tardar unos minutos. Podés abrir otra persona mientras tanto.' : [pendingSections.length ? (completedSections ? 'Actualizar' : 'Investigar') + ' usa ' + queries(pendingSections.length) : '', completedSections && pendingExtra.length ? 'sumar temas usa ' + queries(pendingExtra.length) : ''].filter(Boolean).join('; ').replace(/^./, c => c.toUpperCase())}</span>
-            </div>
+            </div>}
           </section>
+          {person.withdrawnAt ? <WithdrawnNote at={person.withdrawnAt} /> : <>
           <nav className="report-tabs" aria-label="Vistas del informe"><button aria-pressed={reportTab === 'report'} onClick={() => setReportTab('report')}>Informe</button><button aria-pressed={reportTab === 'meter'} onClick={() => setReportTab('meter')}>Medidor{meter?.kind === 'measured' && <span> {meter.score}</span>}</button><button aria-pressed={reportTab === 'sources'} onClick={() => setReportTab('sources')}>Fuentes <span>{sources.size}</span></button><button aria-pressed={reportTab === 'questions'} onClick={() => setReportTab('questions')}>Mis preguntas</button></nav>
           {reportTab === 'report' && <div className="dossier-grid"><nav className="section-index" aria-label="Secciones del informe">{availableSections.map(section => <button key={section} aria-pressed={currentSection === section} onClick={() => setActiveSection(section)}><span>{SECTION_LABELS[section]}</span><small>{activeSections.includes(section) ? 'Buscando…' : freshnessLabel[person.freshness[section]]}</small></button>)}</nav>
             <section className="panel section"><h2>{SECTION_LABELS[currentSection]}</h2>
@@ -306,6 +315,7 @@ export default function App({ email, onLogout }: { email?: string; onLogout?: ()
           {reportTab === 'sources' && <section className="panel source-register"><h2>Fuentes del informe</h2><p className="muted">Que una fuente aparezca acá no garantiza que respalde cada afirmación.</p>{sources.size ? <ul>{[...sources.values()].map(source => <li key={source.url}><a href={source.url} target="_blank" rel="noopener noreferrer">{source.title}</a><small>{new URL(source.url).hostname} · {source.sections.join(', ')}</small>{!source.grounded && <span className="badge unverified">Propuesta por la IA; verificar</span>}</li>)}</ul> : <p>Todavía no hay fuentes. Investigá a esta persona para reunirlas.</p>}</section>}
           {reportTab === 'questions' && <section className="panel"><h2>Mis preguntas</h2><p className="muted">Solo las ves vos y no se incluyen en el informe que descargás.</p><form className="question-form" onSubmit={e => void ask(e)}><label htmlFor="question">Pregunta sobre {person.identity.fullName}</label><textarea id="question" required minLength={3} maxLength={1000} value={question} onChange={e => setQuestion(e.target.value)} placeholder="¿Qué documento oficial respalda este dato?" /><button disabled={busy || question.trim().length < 3}><Send size={16} aria-hidden="true" /> Preguntar (1 consulta)</button></form>
             {Object.entries(person.questions).map(([key, q]) => <article className="question-entry" key={key}><h3>{q.question}</h3>{q.lastError && <p className="inline-error">{q.lastError.message}</p>}{q.versions.at(-1) && <Evidence snapshot={q.versions.at(-1)!} />}<History versions={q.versions} /><button className="secondary refresh-section" disabled={busy} onClick={() => void ask(undefined, q.question, true)}><RefreshCw size={15} aria-hidden="true" /> Volver a preguntar (1 consulta)</button></article>)}</section>}
+          </>}
         </>}
       </div>}
     </main>

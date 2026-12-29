@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  SECTION_IDS, PROMPT_VERSION, HISTORY_PAGE, cleanText, normalize, type SectionId, type Identity, type Person,
+  SECTION_IDS, PROMPT_VERSION, HISTORY_PAGE, cleanText, nameKey, normalize, type SectionId, type Identity, type Person,
   type PersonView, type Snapshot, type ProviderResult, type Freshness, type ResearchResult, type VersionsPage,
 } from '../shared/contracts.js';
 import { blackout } from '../shared/polls.js';
@@ -30,12 +30,25 @@ export class ResearchService {
       Date.parse(snapshot.expiresAt) > this.now() ? 'fresh' : 'stale';
   }
   async pollBlackout() { return blackout(await this.store.polls.elections(), this.now()); }
+  private async withdrawnAt(identity: Identity) { return (await this.store.withdrawals()).get(nameKey(identity.fullName)); }
+  private assertAvailable(person: PersonView) {
+    if (person.withdrawnAt) throw Object.assign(new Error('Informe retirado'), { status: 409, code: 'REPORT_WITHDRAWN' });
+  }
+  /** Retira o repone el informe de una persona para todas las cuentas. No borra nada: reponerlo lo vuelve a mostrar. */
+  async setWithdrawn(id: string, withdrawn: boolean, owner = 'local') {
+    const key = nameKey((await this.view(id, owner)).identity.fullName);
+    await (withdrawn ? this.store.withdraw(key, new Date(this.now()).toISOString()) : this.store.restore(key));
+    return this.view(id, owner);
+  }
   /** `skipSaved` es para el proceso interno de actualización, que opera sobre la caché pública sin sesión. */
   async view(id: string, owner = 'local', options: { historyLimit?: number; skipSaved?: boolean } = {}): Promise<PersonView> {
     if (!options.skipSaved && !await this.store.isSaved(id, owner)) throw Object.assign(new Error('Identidad no encontrada'), { status: 404 });
     const p = await this.store.get(id, owner, options.historyLimit ?? HISTORY_PAGE);
     if (!p) throw Object.assign(new Error('Identidad no encontrada'), { status: 404 });
     p.questions = Object.fromEntries(Object.entries(p.questions).filter(([key]) => key.startsWith(owner + ':')).map(([key, value]) => [key.slice(owner.length + 1), value]));
+    const withdrawnAt = await this.withdrawnAt(p.identity);
+    if (withdrawnAt) return { ...p, withdrawnAt, sections: {}, questions: {}, lastErrors: {}, historyTotals: {}, questionFreshness: {},
+      freshness: Object.fromEntries(SECTION_IDS.map(s => [s, 'fresh'])) as PersonView['freshness'] };
     const veda = await this.pollBlackout();
     if (veda) { delete p.sections.polls; delete p.historyTotals?.polls; delete p.lastErrors.polls; }
     return { ...p, pollBlackout: veda,
@@ -69,7 +82,7 @@ export class ResearchService {
   }
   async research(id: string, sections: SectionId[], force = false, owner = 'local', system = false): Promise<ResearchResult> {
     const view = () => this.view(id, owner, { skipSaved: system });
-    const initial = await view();
+    const initial = await view(); this.assertAvailable(initial);
     const updated: SectionId[] = [], reused: SectionId[] = [], errors: ResearchResult['errors'] = [];
     await Promise.all([...new Set(sections)].map(async section => {
       try {
@@ -77,6 +90,7 @@ export class ResearchService {
         // El bloqueo del almacén sigue evitando consultas simultáneas de la misma sección.
         await this.once(owner + ':' + id + ':' + section, () => this.store.withLock(id + ':' + section, async () => {
           const current = await view();
+          this.assertAvailable(current);
           if (section === 'polls' && current.pollBlackout) throw Object.assign(new Error('Veda electoral'), { code: 'POLL_BLACKOUT' });
           const changedWhileWaiting = current.sections[section]?.at(-1)?.revision !== initial.sections[section]?.at(-1)?.revision;
           if ((!force || changedWhileWaiting) && current.freshness[section] === 'fresh') { reused.push(section); return; }
@@ -106,11 +120,11 @@ export class ResearchService {
     return { person: await view(), updated, reused, errors };
   }
   async ask(id: string, question: string, force = false, owner = 'local') {
-    const initial = await this.view(id, owner);
+    const initial = await this.view(id, owner); this.assertAvailable(initial);
     const key = createHash('sha256').update(normalize(question)).digest('hex');
     let reused = false;
     await this.once(id + ':q:' + owner + ':' + key, () => this.store.withLock(id + ':q:' + owner + ':' + key, async () => {
-      const current = await this.view(id, owner);
+      const current = await this.view(id, owner); this.assertAvailable(current);
       const changedWhileWaiting = current.questions[key]?.versions.at(-1)?.revision !== initial.questions[key]?.versions.at(-1)?.revision;
       if ((!force || changedWhileWaiting) && current.questionFreshness[key] === 'fresh') { reused = true; return; }
       if (!current.questions[key] && Object.keys(current.questions).length >= 100)
@@ -136,7 +150,8 @@ export class ResearchService {
   /** Versiones anteriores de una sección, por páginas. Solo para identidades guardadas por la sesión. */
   async versions(id: string, section: SectionId, owner: string, before?: string, limit = HISTORY_PAGE): Promise<VersionsPage> {
     if (!await this.store.isSaved(id, owner)) throw Object.assign(new Error('Identidad no encontrada'), { status: 404 });
-    if (section === 'polls' && await this.pollBlackout()) return { versions: [], hasMore: false };
+    const person = await this.store.get(id, owner, 1);
+    if ((person && await this.withdrawnAt(person.identity)) || (section === 'polls' && await this.pollBlackout())) return { versions: [], hasMore: false };
     return this.store.versions(id, section, before, limit);
   }
   /** Quita una identidad de la biblioteca de la sesión junto con sus preguntas privadas. */
@@ -161,6 +176,7 @@ export function publicError(error: unknown): string {
     GEMINI_OUTPUT_JSON: 'Gemini respondió con texto que no es JSON válido. No se guardó como informe.',
     GEMINI_OUTPUT_SCHEMA: 'La respuesta de Gemini no cumple la estructura requerida. No se guardó como informe.',
     GEMINI_LOCAL_QUEUE: 'La cola local del proveedor está llena. No se envió esta consulta.',
+    REPORT_WITHDRAWN: 'Este informe fue retirado por un reclamo. No se puede consultar ni volver a generar.',
     POLL_BLACKOUT: 'Durante la veda electoral no se buscan ni se muestran encuestas.',
     PROVIDER_BUSY: 'Hay mucha gente investigando en este momento. Probá de nuevo en unos minutos; lo que ya se encontró quedó guardado.',
     ACCOUNT_HOURLY_BUDGET: 'Usaste tu parte de consultas de esta hora. Los informes guardados siguen disponibles; probá de nuevo en un rato.',

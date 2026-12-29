@@ -7,6 +7,7 @@ const explain = (meter: Meter) => meter.kind === 'pending' ? 'Falta consultar: '
   : meter.kind === 'insufficient' ? 'Las fuentes encontradas no alcanzan para medir. No significa que no tenga antecedentes.'
   : meter.cases.some(c => c.points) ? '' : 'No encontramos antecedentes que resten puntos en las fuentes consultadas. Puede haber datos que no estén publicados.';
 
+export const WithdrawnNote = ({ at }: { at: string }) => <p className="panel withdrawn">Este informe fue retirado el {day(at)} por un reclamo. No se puede consultar ni volver a generar.</p>;
 export function MeterGauge({ meter }: { meter: Meter }) {
   if (meter.kind !== 'measured') return <div className="gauge"><p className="gauge-value">Sin medir</p><p className="muted">{explain(meter)}</p></div>;
   return <div className="gauge">

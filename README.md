@@ -91,6 +91,12 @@ Hay dos clases, siempre separadas del medidor y del veredicto.
 - **Secreto del voto:** se suma un total por candidato y se guarda aparte una marca que impide votar dos veces, sin opción ni hora. Los resultados avanzan de a 10 votos, se muestran solo a quien ya votó o al cerrar, y nunca se informa el total exacto en curso. Al cerrar se suma la última tanda si tiene 5 votos o más. No es una muestra representativa y alguien con varias cuentas de Google puede votar varias veces.
 - **Veda:** ocho días antes de cada fecha de elección cargada, y hasta las 21 de ese día, el servidor retira las encuestas publicadas y los resultados propios, y rechaza votos y búsquedas. Se basa en la Ley 26.215 (art. 44 quáter) y el Código Electoral Nacional (art. 71). **Si no se cargan las fechas, no se aplica.** Las respuestas privadas ya guardadas en “Mis preguntas” no se revisan.
 
+## Retirar un informe reclamado
+
+Quien administra puede retirar un informe desde la ficha de la persona. Se oculta para todas las cuentas, con su historial y las respuestas a preguntas privadas, y no se puede regenerar a mano ni en segundo plano. No borra los datos: reponerlo los vuelve a mostrar.
+
+El retiro se aplica por nombre completo, sin importar tildes, signos ni orden de las palabras. Así alcanza a la misma persona cargada con otro cargo, pero también a un homónimo, y no reconoce apodos ni nombres incompletos. No revisa menciones dentro del informe de otra persona ni copias descargadas.
+
 ## Evidencia, fuentes y límites
 
 El servidor exige JSON validado con Zod. Denuncia/alegación, investigación judicial, sentencia, registro público y no verificado son categorías distintas. No se aceptan puntajes arbitrarios ni hallazgos verificables sin referencias presentes en las fuentes de búsqueda. “Evidencia insuficiente” es un estado válido; no significa integridad ni culpabilidad.

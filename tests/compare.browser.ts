@@ -51,6 +51,11 @@ test('UI del medidor y la comparación: completa datos, muestra veredicto, fuent
   await meter.getByRole('button', { name: 'Ver informe' }).last().click();
   await page.getByRole('button', { name: /^Medidor/ }).click(); await page.getByText('Cómo se calcula').click(); await page.getByText('Acusación formal', { exact: true }).waitFor();
   assert.equal(await fits(), true, 'medidor sin desborde'); await page.setViewportSize({ width: 1280, height: 900 }); await page.screenshot({ path: path.join(output, 'medidor.png'), fullPage: true });
+  page.on('dialog', d => void d.accept());
+  await page.getByRole('button', { name: 'Retirar informe' }).click(); await page.getByText('Este informe fue retirado', { exact: false }).waitFor(); assert.equal(await page.locator('.report-tabs').count(), 0);
+  await page.screenshot({ path: path.join(output, 'retirado.png') });
+  await nav('Comparar'); await page.getByLabel('Alba Ficticia').check(); await page.getByLabel('Bruno Ficticio').check(); await page.getByText('Este informe fue retirado', { exact: false }).waitFor(); assert.equal(await page.getByText('Causa ficticia 123').count(), 0);
+  await nav('Mis personas'); await page.locator('.person-row').filter({ hasText: 'Bruno' }).click(); await page.getByRole('button', { name: 'Reponer informe' }).click(); await page.locator('.report-tabs').waitFor();
   await page.getByRole('contentinfo').getByRole('button', { name: 'Responsabilidad e imparcialidad' }).click();
   await page.getByRole('heading', { name: 'Descargo de responsabilidad' }).waitFor(); await page.getByRole('heading', { name: 'Sin sesgo político' }).waitFor();
   assert.equal(await page.evaluate(() => window.scrollY), 0); await page.screenshot({ path: path.join(output, 'descargo.png'), fullPage: true });

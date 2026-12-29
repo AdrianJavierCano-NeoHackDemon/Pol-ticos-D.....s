@@ -15,7 +15,7 @@ async function api<T>(url: string, data?: unknown, signal?: AbortSignal, method?
   if (!response.ok) throw new Error(result.error || 'No se pudo completar la solicitud');
   return result as T;
 }
-export const getAccess = () => api<{ required: boolean; email: string | null }>('/access');
+export const getAccess = () => api<{ required: boolean; email: string | null; admin: boolean }>('/access');
 export const logout = () => api<void>('/logout', {});
 export const listPeople = () => api<PersonSummary[]>('/people');
 export const createPerson = (identity: Identity) => api<PersonView>('/people', identity);
@@ -26,6 +26,7 @@ export const askQuestion = (id: string, question: string, force = false) =>
   api<{ person: PersonView; questionKey: string; reused: boolean }>('/people/' + encodeURIComponent(id) + '/questions', { question, force });
 export const getVersions = (id: string, section: SectionId, before?: string) =>
   api<VersionsPage>('/people/' + encodeURIComponent(id) + '/sections/' + section + '/versions' + (before ? '?before=' + encodeURIComponent(before) : ''));
+export const setWithdrawn = (id: string, withdrawn: boolean) => api<PersonView>('/people/' + encodeURIComponent(id) + (withdrawn ? '/withdraw' : '/restore'), {});
 export const forgetPerson = (id: string) => api<void>('/people/' + encodeURIComponent(id), undefined, undefined, 'DELETE');
 export const forgetEverything = () => api<void>('/session', undefined, undefined, 'DELETE');
 export const getPolls = () => api<PollsPage>('/polls');

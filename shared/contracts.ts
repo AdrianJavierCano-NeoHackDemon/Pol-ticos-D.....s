@@ -26,6 +26,9 @@ export const identitySchema = z.object({
 export type Identity = z.infer<typeof identitySchema>;
 export const normalize = (value: string) => value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/\s+/g, ' ');
 
+/** Mismo nombre sin importar tildes, signos ni orden: cambiar el cargo o invertir el apellido no esquiva un retiro. */
+export const nameKey = (fullName: string) => normalize(fullName).replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(' ').sort().join(' ');
+
 export const safeUrlSchema = z.string().max(2048).refine(value => {
   try { const u = new URL(value); return ['http:', 'https:'].includes(u.protocol) && !u.username && !u.password; }
   catch { return false; }
@@ -101,6 +104,8 @@ export interface PersonView extends Person {
   questionFreshness: Record<string, Freshness>;
   /** Si hay veda, la sección de encuestas no viaja. */
   pollBlackout?: Blackout | null;
+  /** Fecha en que se retiró el informe. Si está, no viajan ni los temas ni las respuestas. */
+  withdrawnAt?: string;
 }
 export interface PersonSummary { id: string; identity: Identity; updatedAt: string | null }
 export interface ResearchResult { person: PersonView; updated: SectionId[]; reused: SectionId[]; errors: { section: SectionId; message: string; code?: string }[] }

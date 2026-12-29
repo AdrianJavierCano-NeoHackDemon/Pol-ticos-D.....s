@@ -72,8 +72,9 @@ export function createApp(service: ResearchService, options: AppOptions = {}) {
     const token = cookieOf(req);
     return google && token ? service.store.findAccount(token) : undefined;
   };
+  const isAdmin = (email: string | null) => !google || (!!email && !!options.admins?.has(email.toLowerCase()));
   app.get('/api/health', (_req, res) => res.json({ ok: true }));
-  app.get('/api/access', route(async (req, res) => res.json({ required: !!google, email: (await accountOf(req))?.email ?? null })));
+  app.get('/api/access', route(async (req, res) => { const email = (await accountOf(req))?.email ?? null; res.json({ required: !!google, email, admin: isAdmin(email) }); }));
   if (google) {
     app.get('/api/login', (_req, res) => {
       const { url, cookie } = google.begin();
@@ -101,7 +102,7 @@ export function createApp(service: ResearchService, options: AppOptions = {}) {
     if (google) {
       const account = await accountOf(req);
       if (!account) { res.status(401).json({ error: 'Entrá con tu cuenta para continuar.' }); return false; }
-      res.locals.owner = account.owner; res.locals.admin = options.admins?.has(account.email.toLowerCase()) ?? false; return true;
+      res.locals.owner = account.owner; res.locals.admin = isAdmin(account.email); return true;
     }
     const cookie = cookieOf(req);
     const session = await service.store.session(cookie);
@@ -135,10 +136,14 @@ export function createApp(service: ResearchService, options: AppOptions = {}) {
     res.json(await service.ask(String(req.params.id), body.question, body.force, res.locals.owner));
   }));
   const polls = new PollService(service.store, service.now);
+  const onlyAdmin = (res: express.Response) => { if (!res.locals.admin) throw new PollError(403, 'Solo quien administra puede hacer esto.'); };
   const admin = (handler: (req: express.Request) => Promise<void>) => route(async (req, res) => {
-    if (!res.locals.admin) throw new PollError(403, 'Solo quien administra puede hacer esto.');
+    onlyAdmin(res);
     await handler(req); res.status(204).end();
   });
+  for (const [action, withdrawn] of [['withdraw', true], ['restore', false]] as const) app.post('/api/people/:id/' + action, route(async (req, res) => {
+    onlyAdmin(res); res.json(await service.setWithdrawn(String(req.params.id), withdrawn, res.locals.owner));
+  }));
   const idOf = (req: express.Request) => z.string().uuid().parse(req.params.id);
   app.get('/api/polls', route(async (_req, res) => res.json(await polls.page(res.locals.owner, res.locals.admin))));
   app.post('/api/polls/:id/vote', route(async (req, res) => { await polls.vote(idOf(req), voteSchema.parse(req.body).option, res.locals.owner); res.status(204).end(); }));
@@ -158,7 +163,7 @@ export function createApp(service: ResearchService, options: AppOptions = {}) {
     if (error instanceof URIError || ['entity.parse.failed', 'request.aborted', 'request.size.invalid'].includes(error.type)) { res.status(400).json({ error: 'No se pudo leer la solicitud.' }); return; }
     if (['charset.unsupported', 'encoding.unsupported'].includes(error.type)) { res.status(415).json({ error: 'La codificación de la solicitud no es compatible.' }); return; }
     const status = error instanceof ZodError ? 400 :
-      (typeof error.status === 'number' && [400, 404, 413].includes(error.status) ? error.status : 502);
+      (typeof error.status === 'number' && [400, 404, 409, 413].includes(error.status) ? error.status : 502);
     const message = error instanceof ZodError ? 'Datos inválidos o incompletos. Revisá lo que cargaste.' :
       status === 404 ? 'Identidad no encontrada' : status === 413 ? 'Solicitud demasiado extensa' : publicError(error);
     res.status(status).json({ error: message });

@@ -7,14 +7,14 @@ import type { Account } from './google.js';
 import { BATCH, type Election, type StoredPoll } from '../shared/polls.js';
 import type { CallBudget, ForgetResult, PollStore, PurgeResult, Store } from './storage.js';
 interface Database { schemaVersion: 1; people: Record<string, Person>; saved: Record<string, string[]>; sessions: Record<string, { owner: string; expiresAt: number }>; accounts: Record<string, { email: string }>;
-  polls: StoredPoll[]; voters: Record<string, string>; elections: Election[] }
+  polls: StoredPoll[]; voters: Record<string, string>; elections: Election[]; withdrawals: Record<string, string> }
 export const identityId = (identity: Identity) => createHash('sha256')
   .update(JSON.stringify([identity.fullName, identity.jurisdiction, identity.discriminator].map(normalize))).digest('hex');
 
 export class FileStore implements Store {
   /** Sin cola duradera: las actualizaciones en segundo plano requieren PostgreSQL. */
   readonly jobs = undefined;
-  private db: Database = { schemaVersion: 1, people: {}, saved: {}, sessions: {}, accounts: {}, polls: [], voters: {}, elections: [] };
+  private db: Database = { schemaVersion: 1, people: {}, saved: {}, sessions: {}, accounts: {}, polls: [], voters: {}, elections: [], withdrawals: {} };
   private queue: Promise<unknown> = Promise.resolve();
   private lock?: Awaited<ReturnType<typeof open>>;
   private constructor(readonly directory: string) {}
@@ -45,7 +45,7 @@ export class FileStore implements Store {
             !Number.isInteger(person.version) || !person.sections || !person.questions || !person.lastErrors)
           throw new Error('Identidad o estructura de almacén inválida');
       }
-      store.db = { ...parsed, saved: parsed.saved ?? {}, sessions: parsed.sessions ?? {}, accounts: parsed.accounts ?? {}, polls: parsed.polls ?? [], voters: parsed.voters ?? {}, elections: parsed.elections ?? [] };
+      store.db = { ...parsed, saved: parsed.saved ?? {}, sessions: parsed.sessions ?? {}, accounts: parsed.accounts ?? {}, polls: parsed.polls ?? [], voters: parsed.voters ?? {}, elections: parsed.elections ?? [], withdrawals: parsed.withdrawals ?? {} };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { await store.close(); throw error; }
     }
@@ -189,6 +189,9 @@ export class FileStore implements Store {
     this.queue = operation.catch(() => {});
     return operation;
   }
+  async withdrawals() { return new Map(Object.entries(this.db.withdrawals)); }
+  async withdraw(key: string, nowIso: string) { await this.mutate(db => { db.withdrawals[key] ??= nowIso; }); }
+  async restore(key: string) { await this.mutate(db => { delete db.withdrawals[key]; }); }
   readonly polls: PollStore = {
     list: async () => structuredClone(this.db.polls).reverse(),
     create: poll => this.mutate(db => { db.polls.push(poll); }),

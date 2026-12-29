@@ -59,7 +59,7 @@ test('cuentas: sin ingresar no se lee, no se escribe, no se consulta al proveedo
   }
   assert.equal(provider.calls.length, 0);
   assert.equal((await store.purgeExpired('2999-01-01T00:00:00Z')).sessions, 1);
-  assert.deepEqual(await (await fetch(url + '/access')).json(), { required: true, email: null });
+  assert.deepEqual(await (await fetch(url + '/access')).json(), { required: true, email: null, admin: false });
 });
 test('cuentas: ingreso con Google usa estado, nonce y PKCE, y crea una sesión protegida', async t => {
   const { enter, google, url } = await start(t, { secureCookies: true });
@@ -72,7 +72,7 @@ test('cuentas: ingreso con Google usa estado, nonce y PKCE, y crea una sesión p
   for (const flag of ['HttpOnly', 'Secure', 'SameSite=Lax']) assert(begin.headers.get('set-cookie')!.includes(flag), flag);
   assert.equal(back.headers.get('location'), '/');
   for (const flag of ['HttpOnly', 'Secure', 'SameSite=Strict']) assert(session!.includes(flag), flag);
-  assert.deepEqual(await (await fetch(url + '/access', { headers })).json(), { required: true, email: 'lucia@example.org' });
+  assert.deepEqual(await (await fetch(url + '/access', { headers })).json(), { required: true, email: 'lucia@example.org', admin: false });
 });
 test('cuentas: rechaza vueltas alteradas y declaraciones que no corresponden', async t => {
   const { enter, google } = await start(t);

@@ -4,7 +4,7 @@ import App, { Status } from './App';
 import { Disclaimer, Impartiality } from './Legal';
 import { ACCESS_LOST, getAccess, logout } from './services/geminiService';
 
-type State = { kind: 'loading' | 'open' | 'locked' | 'failed' } | { kind: 'account'; email: string };
+type State = { kind: 'loading' | 'open' | 'locked' | 'failed' } | { kind: 'account'; email: string; admin: boolean };
 const RESULTS: Record<string, string> = {
   cancelado: 'No se completó el ingreso con Google.',
   limite: 'Demasiados ingresos seguidos. Esperá 15 minutos.',
@@ -13,7 +13,7 @@ const RESULTS: Record<string, string> = {
 export function Access() {
   const [state, setState] = useState<State>({ kind: 'loading' });
   const [error, setError] = useState(() => RESULTS[new URLSearchParams(window.location.search).get('ingreso') ?? ''] ?? '');
-  const check = () => getAccess().then(a => setState(!a.required ? { kind: 'open' } : a.email ? { kind: 'account', email: a.email } : { kind: 'locked' }), () => setState({ kind: 'failed' }));
+  const check = () => getAccess().then(a => setState(!a.required ? { kind: 'open' } : a.email ? { kind: 'account', email: a.email, admin: a.admin } : { kind: 'locked' }), () => setState({ kind: 'failed' }));
   useEffect(() => {
     if (window.location.search) window.history.replaceState(null, '', window.location.pathname);
     const lost = () => { setState({ kind: 'locked' }); setError('Tu sesión terminó. Entrá de nuevo.'); };
@@ -24,8 +24,8 @@ export function Access() {
     try { await logout(); setError(''); setState({ kind: 'locked' }); }
     catch { window.alert('No se pudo cerrar la sesión. Revisá tu conexión e intentá de nuevo.'); }
   }
-  if (state.kind === 'open') return <App />;
-  if (state.kind === 'account') return <App email={state.email} onLogout={() => void leave()} />;
+  if (state.kind === 'open') return <App admin />;
+  if (state.kind === 'account') return <App email={state.email} admin={state.admin} onLogout={() => void leave()} />;
   return <main className="access-page"><div className="access-content">
     <div className="brand"><Layers3 size={22} aria-hidden="true" /><span>Monitor de Integridad <small>Mendoza</small></span></div>
     <h1>Qué dicen los registros públicos sobre quienes te gobiernan</h1>

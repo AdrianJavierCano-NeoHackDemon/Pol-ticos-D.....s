@@ -3,7 +3,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { PROJECT_ROOT } from './paths.js';
-import { identitySchema, SECTION_IDS, type Identity, type Person, type SectionId, type Snapshot, type VersionsPage } from '../shared/contracts.js';
+import { identitySchema, nameKey, SECTION_IDS, type Identity, type Person, type SectionId, type Snapshot, type VersionsPage } from '../shared/contracts.js';
 import { BATCH } from '../shared/polls.js';
 import { identityId } from './store.js';
 import { SYSTEM_OWNER } from './storage.js';
@@ -280,7 +280,11 @@ export class PostgresStore implements Store {
     } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
   }
   readonly jobs: JobStore = {
-    staleSections: async (query: StaleQuery) => (await this.pool.query(`
+    staleSections: async (query: StaleQuery) => {
+      // El nombre se compara en la aplicación, con la misma regla que al leer. Solo hace falta si hay retiros.
+      const hidden = new Set(query.withdrawn), skipped = !hidden.size ? [] :
+        (await this.pool.query("SELECT id, identity->>'fullName' AS name FROM people")).rows.filter(row => hidden.has(nameKey(row.name))).map(row => row.id as string);
+      return (await this.pool.query(`
       SELECT latest.person_id, latest.section FROM (
         SELECT DISTINCT ON (person_id, section) person_id, section, snapshot
         FROM section_versions ORDER BY person_id, section, sequence DESC
@@ -288,7 +292,7 @@ export class PostgresStore implements Store {
       JOIN saved_people saved ON saved.person_id = latest.person_id
       WHERE ((latest.snapshot->>'expiresAt')::timestamptz <= $1::timestamptz
              OR latest.snapshot->>'promptVersion' IS DISTINCT FROM $3 OR latest.snapshot->>'model' IS DISTINCT FROM $4)
-        AND NOT ($7::boolean AND latest.section='polls')
+        AND NOT ($7::boolean AND latest.section='polls') AND latest.person_id <> ALL($8::text[])
         AND NOT EXISTS (SELECT 1 FROM section_errors e WHERE e.person_id=latest.person_id AND e.section=latest.section
                         AND (e.error->>'at')::timestamptz > $2::timestamptz)
         AND NOT EXISTS (SELECT 1 FROM research_jobs j WHERE j.person_id=latest.person_id AND j.section=latest.section
@@ -297,8 +301,9 @@ export class PostgresStore implements Store {
                         AND f.status='failed' AND f.updated_at > $6::timestamptz)
       GROUP BY latest.person_id, latest.section
       ORDER BY count(*) DESC, latest.person_id, latest.section
-      LIMIT $5::int`, [query.nowIso, query.errorCutoffIso, query.promptVersion, query.model, query.limit, query.failedCutoffIso, query.skipPolls ?? false]))
-      .rows.map(row => ({ personId: row.person_id as string, section: row.section as SectionId })),
+      LIMIT $5::int`, [query.nowIso, query.errorCutoffIso, query.promptVersion, query.model, query.limit, query.failedCutoffIso, query.skipPolls ?? false, skipped]))
+      .rows.map(row => ({ personId: row.person_id as string, section: row.section as SectionId }));
+    },
     enqueue: async (items, nowIso) => {
       if (!items.length) return 0;
       const result = await this.pool.query(`
@@ -330,6 +335,9 @@ export class PostgresStore implements Store {
     },
     fail: async (id, message, nowIso) => { await this.pool.query("UPDATE research_jobs SET status='failed', lease_expires_at=NULL, last_error=$2, updated_at=$3::timestamptz WHERE id=$1", [id, message.slice(0, 500), nowIso]); },
   };
+  async withdrawals() { return new Map((await this.pool.query('SELECT name_key, created_at FROM withdrawals')).rows.map(r => [r.name_key as string, (r.created_at as Date).toISOString()])); }
+  async withdraw(key: string, nowIso: string) { await this.pool.query('INSERT INTO withdrawals(name_key,created_at) VALUES($1,$2) ON CONFLICT DO NOTHING', [key, nowIso]); }
+  async restore(key: string) { await this.pool.query('DELETE FROM withdrawals WHERE name_key=$1', [key]); }
   readonly polls: PollStore = {
     list: async () => (await this.pool.query(`
       SELECT p.id, p.office, p.jurisdiction, p.created_at, p.closes_at,
