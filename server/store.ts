@@ -3,15 +3,16 @@ import path from 'node:path';
 import { randomUUID, createHash, randomBytes } from 'node:crypto';
 import { identitySchema, normalize, type Identity, type Person, type SectionId, type VersionsPage } from '../shared/contracts.js';
 
-import type { ForgetResult, PurgeResult, Store } from './storage.js';
-interface Database { schemaVersion: 1; people: Record<string, Person>; saved: Record<string, string[]>; sessions: Record<string, { owner: string; expiresAt: number }> }
+import type { Account } from './google.js';
+import type { CallBudget, ForgetResult, PurgeResult, Store } from './storage.js';
+interface Database { schemaVersion: 1; people: Record<string, Person>; saved: Record<string, string[]>; sessions: Record<string, { owner: string; expiresAt: number }>; accounts: Record<string, { email: string }> }
 export const identityId = (identity: Identity) => createHash('sha256')
   .update(JSON.stringify([identity.fullName, identity.jurisdiction, identity.discriminator].map(normalize))).digest('hex');
 
 export class FileStore implements Store {
   /** Sin cola duradera: las actualizaciones en segundo plano requieren PostgreSQL. */
   readonly jobs = undefined;
-  private db: Database = { schemaVersion: 1, people: {}, saved: {}, sessions: {} };
+  private db: Database = { schemaVersion: 1, people: {}, saved: {}, sessions: {}, accounts: {} };
   private queue: Promise<unknown> = Promise.resolve();
   private lock?: Awaited<ReturnType<typeof open>>;
   private constructor(readonly directory: string) {}
@@ -42,7 +43,7 @@ export class FileStore implements Store {
             !Number.isInteger(person.version) || !person.sections || !person.questions || !person.lastErrors)
           throw new Error('Identidad o estructura de almacén inválida');
       }
-      store.db = { ...parsed, saved: parsed.saved ?? {}, sessions: parsed.sessions ?? {} };
+      store.db = { ...parsed, saved: parsed.saved ?? {}, sessions: parsed.sessions ?? {}, accounts: parsed.accounts ?? {} };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { await store.close(); throw error; }
     }
@@ -84,6 +85,7 @@ export class FileStore implements Store {
   async deleteOwnerData(owner: string, personId?: string): Promise<ForgetResult> {
     return this.mutate(db => {
       const result = FileStore.removeOwner(db, owner, personId);
+      if (!personId) delete db.accounts[owner];
       if (!personId) for (const [hash, session] of Object.entries(db.sessions)) if (session.owner === owner) delete db.sessions[hash];
       return result;
     });
@@ -94,7 +96,7 @@ export class FileStore implements Store {
       const result: PurgeResult = { sessions: 0, savedPeople: 0, questions: 0, jobs: 0 };
       for (const [hash, session] of Object.entries(db.sessions)) {
         if (session.expiresAt > now) continue;
-        const removed = FileStore.removeOwner(db, session.owner);
+        const removed = db.accounts[session.owner] ? { savedPeople: 0, questions: 0 } : FileStore.removeOwner(db, session.owner);
         result.savedPeople += removed.savedPeople; result.questions += removed.questions;
         delete db.sessions[hash]; result.sessions++;
       }
@@ -111,13 +113,31 @@ export class FileStore implements Store {
   }
   async isSaved(id: string, owner: string) { return (this.db.saved[owner] ?? []).includes(id); }
   async session(token?: string) {
-    const hash = (value: string) => createHash('sha256').update(value).digest('hex');
-    const previous = token && this.db.sessions[hash(token)];
-    if (previous && previous.expiresAt > Date.now()) return { owner: previous.owner };
+    const previous = token && await this.findSession(token);
+    if (previous) return { owner: previous };
     const fresh = randomBytes(32).toString('hex'), owner = randomUUID();
-    await this.mutate(db => { db.sessions[hash(fresh)] = { owner, expiresAt: Date.now() + 90 * 86400000 }; });
+    await this.openSession(fresh, owner, 90);
     return { owner, token: fresh };
   }
+  private static hash(value: string) { return createHash('sha256').update(value).digest('hex'); }
+  private async findSession(token: string) {
+    const found = this.db.sessions[FileStore.hash(token)];
+    return found && found.expiresAt > Date.now() ? found.owner : undefined;
+  }
+  private async openSession(token: string, owner: string, days: number) {
+    await this.mutate(db => { db.sessions[FileStore.hash(token)] = { owner, expiresAt: Date.now() + days * 86400000 }; });
+  }
+  async findAccount(token: string) {
+    const owner = await this.findSession(token), account = owner && this.db.accounts[owner];
+    return owner && account ? { owner, email: account.email } : undefined;
+  }
+  async openAccount({ owner, email }: Account, days: number) {
+    const token = randomBytes(32).toString('hex');
+    await this.mutate(db => { db.accounts[owner] = { email }; });
+    await this.openSession(token, owner, days);
+    return token;
+  }
+  async closeSession(token: string) { await this.mutate(db => { delete db.sessions[FileStore.hash(token)]; }); }
   private locks = new Map<string, Promise<unknown>>();
   async withLock<T>(key: string, task: () => Promise<T>): Promise<T> {
     const pending = this.locks.get(key) ?? Promise.resolve();
@@ -125,7 +145,7 @@ export class FileStore implements Store {
     this.locks.set(key, operation);
     try { return await operation; } finally { if (this.locks.get(key) === operation) this.locks.delete(key); }
   }
-  async withProviderPermit<T>(_owner: string, _limit: number, task: () => Promise<T>) { return task(); }
+  async withProviderPermit<T>(_owner: string, _budget: CallBudget, task: () => Promise<T>) { return task(); }
   async create(input: Identity, at: string, owner = 'local'): Promise<Person> {
     const identity = identitySchema.parse(input);
     const id = identityId(identity);

@@ -5,7 +5,9 @@ import path from 'node:path';
 import { PROJECT_ROOT } from './paths.js';
 import { identitySchema, type Identity, type Person, type SectionId, type Snapshot, type VersionsPage } from '../shared/contracts.js';
 import { identityId } from './store.js';
-import type { ForgetResult, Job, JobStore, PurgeResult, StaleQuery, Store } from './storage.js';
+import { SYSTEM_OWNER } from './storage.js';
+import type { Account } from './google.js';
+import type { CallBudget, ForgetResult, Job, JobStore, PurgeResult, StaleQuery, Store } from './storage.js';
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 export class PostgresStore implements Store {
@@ -139,15 +141,34 @@ export class PostgresStore implements Store {
     } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
   }
   async session(token?: string) {
-    const hash = (value: string) => createHash('sha256').update(value).digest('hex');
-    if (token && /^[a-f0-9]{64}$/.test(token)) {
-      const result = await this.pool.query('SELECT owner_id FROM sessions WHERE token_hash=$1 AND expires_at>now()', [hash(token)]);
-      if (result.rows[0]) return { owner: result.rows[0].owner_id as string };
-    }
+    const previous = token && await this.findSession(token);
+    if (previous) return { owner: previous };
     const fresh = randomBytes(32).toString('hex'), owner = randomUUID();
-    await this.pool.query("INSERT INTO sessions(token_hash,owner_id,expires_at) VALUES($1,$2,now()+interval '90 days')", [hash(fresh), owner]);
+    await this.openSession(fresh, owner, 90);
     return { owner, token: fresh };
   }
+  private static hash(value: string) { return createHash('sha256').update(value).digest('hex'); }
+  private async findSession(token: string) {
+    if (!/^[a-f0-9]{64}$/.test(token)) return undefined;
+    const result = await this.pool.query('SELECT owner_id FROM sessions WHERE token_hash=$1 AND expires_at>now()', [PostgresStore.hash(token)]);
+    return result.rows[0]?.owner_id as string | undefined;
+  }
+  private async openSession(token: string, owner: string, days: number) {
+    await this.pool.query("INSERT INTO sessions(token_hash,owner_id,expires_at) VALUES($1,$2,now()+make_interval(days => $3::int))", [PostgresStore.hash(token), owner, days]);
+  }
+  async findAccount(token: string) {
+    if (!/^[a-f0-9]{64}$/.test(token)) return undefined;
+    const result = await this.pool.query('SELECT a.owner_id, a.email FROM sessions s JOIN accounts a USING(owner_id) WHERE s.token_hash=$1 AND s.expires_at>now()', [PostgresStore.hash(token)]);
+    const row = result.rows[0];
+    return row ? { owner: row.owner_id as string, email: row.email as string } : undefined;
+  }
+  async openAccount({ owner, email }: Account, days: number) {
+    const token = randomBytes(32).toString('hex');
+    await this.pool.query('INSERT INTO accounts(owner_id,email) VALUES($1,$2) ON CONFLICT(owner_id) DO UPDATE SET email=EXCLUDED.email, last_login_at=now()', [owner, email]);
+    await this.openSession(token, owner, days);
+    return token;
+  }
+  async closeSession(token: string) { await this.pool.query('DELETE FROM sessions WHERE token_hash=$1', [PostgresStore.hash(token)]); }
   async withLock<T>(key: string, task: () => Promise<T>): Promise<T> {
     const deadline = Date.now() + 90000;
     while (Date.now() < deadline) {
@@ -166,7 +187,7 @@ export class PostgresStore implements Store {
     }
     throw new Error('Tiempo de espera de actualización agotado');
   }
-  async withProviderPermit<T>(owner: string, limit: number, task: () => Promise<T>): Promise<T> {
+  async withProviderPermit<T>(owner: string, limits: CallBudget, task: () => Promise<T>): Promise<T> {
     const lease = randomUUID(), deadline = Date.now() + 90000;
     let acquired = false;
     while (!acquired && Date.now() < deadline) {
@@ -175,9 +196,13 @@ export class PostgresStore implements Store {
         await client.query('BEGIN');
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended('integrity:budget',0))");
         await client.query('DELETE FROM provider_leases WHERE expires_at<=now()');
-        await client.query("DELETE FROM provider_calls WHERE started_at < now()-interval '1 hour'");
-        const budget = (await client.query('SELECT count(*)::int AS total, count(*) FILTER(WHERE owner_id=$1)::int AS personal FROM provider_calls', [owner])).rows[0];
-        if (budget.total >= limit || budget.personal >= Math.min(20, limit))
+        await client.query("DELETE FROM provider_calls WHERE started_at < now()-interval '1 day'");
+        const budget = (await client.query(`SELECT count(*)::int AS day, count(*) FILTER(WHERE owner_id=$1)::int AS personal_day,
+          count(*) FILTER(WHERE started_at >= now()-interval '1 hour')::int AS hour,
+          count(*) FILTER(WHERE started_at >= now()-interval '1 hour' AND owner_id=$1)::int AS personal_hour FROM provider_calls`, [owner])).rows[0];
+        if (budget.personal_day >= (limits.accountDay ?? Infinity) && owner !== SYSTEM_OWNER)
+          throw Object.assign(new Error('Tope diario de la cuenta alcanzado'), { code: 'ACCOUNT_DAILY_BUDGET' });
+        if (budget.day >= (limits.day ?? Infinity) || budget.hour >= limits.hour || budget.personal_hour >= Math.min(20, limits.hour))
           throw Object.assign(new Error('Límite horario de consumo alcanzado'), { code: 'GEMINI_LOCAL_BUDGET' });
         const count = (await client.query('SELECT count(*)::int AS count FROM provider_leases')).rows[0].count;
         if (count < 2) {
@@ -214,7 +239,10 @@ export class PostgresStore implements Store {
     try {
       await client.query('BEGIN');
       const result = await this.removeOwners(client, [owner], personId);
-      if (!personId) await client.query('DELETE FROM sessions WHERE owner_id=$1', [owner]);
+      if (!personId) {
+        await client.query('DELETE FROM sessions WHERE owner_id=$1', [owner]);
+        await client.query('DELETE FROM accounts WHERE owner_id=$1', [owner]);
+      }
       await client.query('COMMIT'); return result;
     } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
   }
@@ -223,7 +251,10 @@ export class PostgresStore implements Store {
     try {
       await client.query('BEGIN');
       const gone = await client.query('DELETE FROM sessions WHERE expires_at <= $1::timestamptz RETURNING owner_id', [nowIso]);
-      const owners = [...new Set(gone.rows.map(row => row.owner_id as string))];
+      // Los datos de una cuenta no dependen de una sesión: vencer una no los borra.
+      const expired = [...new Set(gone.rows.map(row => row.owner_id as string))];
+      const accounts = new Set((await client.query('SELECT owner_id FROM accounts WHERE owner_id = ANY($1::uuid[])', [expired])).rows.map(row => row.owner_id as string));
+      const owners = expired.filter(owner => !accounts.has(owner));
       const removed = owners.length ? await this.removeOwners(client, owners) : { savedPeople: 0, questions: 0 };
       const jobs = await client.query("DELETE FROM research_jobs WHERE status IN ('done','failed') AND updated_at < $1::timestamptz - interval '7 days'", [nowIso]);
       await client.query('COMMIT');

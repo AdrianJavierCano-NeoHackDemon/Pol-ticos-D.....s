@@ -66,7 +66,7 @@ async function main() {
     }
   }
   startupStage = 'service-construction';
-  const service = new ResearchService(store, new SingleVerificationProvider({ apiKey: key, model, maxCallsPerHour: 1 }), () => Date.now(), 1);
+  const service = new ResearchService(store, new SingleVerificationProvider({ apiKey: key, model, maxCallsPerHour: 1 }), () => Date.now(), { hour: 1 });
   const base = 'http://127.0.0.1:3012';
   startupStage = 'express-construction';
   const app = express();

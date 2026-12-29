@@ -1,10 +1,9 @@
 import { PROMPT_VERSION, type SectionId } from '../shared/contracts.js';
 import type { ResearchService } from './research.js';
-import type { PurgeResult } from './storage.js';
+import { SYSTEM_OWNER, type PurgeResult } from './storage.js';
 import { DEFERRABLE_CODES } from './errors.js';
 
-/** Dueño interno de las llamadas en segundo plano: comparte el tope por dueño del presupuesto horario. */
-export const SYSTEM_OWNER = '00000000-0000-4000-8000-000000000000';
+export { SYSTEM_OWNER };
 const HOUR = 3600000;
 // Errores sin sentido reintentar: la configuración debe corregirse primero.
 const PERMANENT = new Set(['MISSING_KEY', 'GEMINI_AUTH', 'GEMINI_ACCESS', 'GEMINI_MODEL', 'GEMINI_REQUEST']);

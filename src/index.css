@@ -193,3 +193,12 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 15
   .actions>button { width: 100%; }
   footer { font-size: .75rem; }
 }
+.access-page { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+.access-card { width: min(100%, 400px); }
+.access-card h1 { font-size: 1.5rem; margin: 16px 0 20px; }
+.access-card p { margin: 0 0 16px; }
+.button-link { display: block; text-align: center; background: #315cb5; color: #fff; font-weight: 600; padding: .7rem 1rem; border-radius: 6px; margin-bottom: 16px; text-decoration: none; }
+.button-link:hover { background: #274b96; }
+.rail-bottom .account { min-width: 0; }
+.rail-bottom .account span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail-bottom .logout { color: #c9d6ea; display: block; padding: 4px 0; }

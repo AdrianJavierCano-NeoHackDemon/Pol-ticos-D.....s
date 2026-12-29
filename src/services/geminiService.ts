@@ -1,4 +1,5 @@
 import type { Identity, PersonView, PersonSummary, SectionId, ResearchResult, VersionsPage } from '../../shared/contracts';
+export const ACCESS_LOST = 'access-lost';
 async function api<T>(url: string, data?: unknown, signal?: AbortSignal, method?: 'DELETE'): Promise<T> {
   const write = data !== undefined || method === 'DELETE';
   const response = await fetch('/api' + url, {
@@ -8,9 +9,13 @@ async function api<T>(url: string, data?: unknown, signal?: AbortSignal, method?
   });
   if (response.status === 204) return undefined as T;
   const result = await response.json();
+  // La sesión venció o se cerró en otro lado: la pantalla de acceso vuelve a aparecer.
+  if (response.status === 401) window.dispatchEvent(new Event(ACCESS_LOST));
   if (!response.ok) throw new Error(result.error || 'No se pudo completar la solicitud');
   return result as T;
 }
+export const getAccess = () => api<{ required: boolean; email: string | null }>('/access');
+export const logout = () => api<void>('/logout', {});
 export const listPeople = () => api<PersonSummary[]>('/people');
 export const createPerson = (identity: Identity) => api<PersonView>('/people', identity);
 export const getPerson = (id: string, signal?: AbortSignal) => api<PersonView>('/people/' + encodeURIComponent(id), undefined, signal);

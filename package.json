@@ -17,7 +17,7 @@
     "test:client-secret": "node scripts/check-client.mjs",
     "check": "npm run lint && npm test && npm run build && npm run test:client-secret && npm run test:production",
     "test:postgres": "tsx --test tests/postgres.test.ts",
-    "test:ui": "tsx --test tests/ui.browser.ts",
+    "test:ui": "tsx --test tests/ui.browser.ts tests/access.browser.ts",
     "test:production": "tsx --test tests/production.smoke.ts",
     "demo:local": "tsx scripts/demo.ts",
     "check:secrets": "node scripts/check-secrets.mjs"

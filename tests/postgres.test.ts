@@ -54,18 +54,42 @@ test('PostgreSQL real: migraciones, persistencia tras reinicio, caché compartid
   assert(budgetBefore.rows[0].count > 0);
   // Verify shared quota independently of the mocked external provider.
   const lowBudget = Number(budgetBefore.rows[0].count);
-  await assert.rejects(first.withProviderPermit(ownerB, lowBudget, async () => {}), /Límite horario/);
+  await assert.rejects(first.withProviderPermit(ownerB, { hour: lowBudget }, async () => {}), /Límite horario/);
   second = new PostgresStore(db.url);
   let active = 0, peak = 0;
   await Promise.all(Array.from({ length: 6 }, (_, i) =>
-    (i % 2 ? first! : second!).withProviderPermit(i % 2 ? ownerA : ownerB, 100, async () => {
+    (i % 2 ? first! : second!).withProviderPermit(i % 2 ? ownerA : ownerB, { hour: 100 }, async () => {
       active++; peak = Math.max(peak, active);
       await new Promise(resolve => setTimeout(resolve, 40));
       active--;
     })
   ));
   assert.equal(peak, 2, 'el límite simultáneo se comparte entre instancias');
-  await assert.rejects(first.withProviderPermit(ownerB, 100, async () => { throw new Error('fallo simulado'); }), /fallo simulado/);
+  await assert.rejects(first.withProviderPermit(ownerB, { hour: 100 }, async () => { throw new Error('fallo simulado'); }), /fallo simulado/);
   assert.equal((await first.pool.query('SELECT count(*)::int AS count FROM provider_leases')).rows[0].count, 0, 'un fallo libera su permiso');
+  // Topes diarios: por cuenta y total, contando solo las últimas 24 horas.
+  const spend = (owner: string, limits: object) => first!.withProviderPermit(owner, { hour: 1000, ...limits }, async () => {});
+  await first.pool.query("DELETE FROM provider_calls");
+  await first.pool.query("INSERT INTO provider_calls(owner_id,started_at) VALUES($1,now()-interval '2 hours'),($1,now()-interval '3 hours'),($1,now()-interval '25 hours')", [ownerA]);
+  await assert.rejects(spend(ownerA, { accountDay: 2 }), { code: 'ACCOUNT_DAILY_BUDGET' });
+  await spend(ownerB, { accountDay: 2 });
+  await assert.rejects(spend(ownerB, { day: 3 }), { code: 'GEMINI_LOCAL_BUDGET' });
+  await spend(ownerA, { accountDay: 3, day: 4 });
+  // Cuentas: vencer sesiones no borra datos; borrar la cuenta sí, sin tocar las de otros.
+  const account = { owner: '20000000-0000-4000-8000-000000000001', email: 'lucia@example.org' };
+  const tokens = [await first.openAccount(account, 30), await first.openAccount(account, 30)];
+  const saved = await first.create(identity, new Date().toISOString(), account.owner);
+  assert.deepEqual(await second.findAccount(tokens[0]), account);
+  assert.equal(await second.findAccount((await first.session()).token!), undefined, 'una sesión anónima no es una cuenta');
+  await first.closeSession(tokens[0]);
+  assert.equal(await second.findAccount(tokens[0]), undefined); assert.deepEqual(await second.findAccount(tokens[1]), account);
+  await first.pool.query("UPDATE sessions SET expires_at=now()-interval '1 day' WHERE owner_id=$1", [account.owner]);
+  assert.equal(await second.findAccount(tokens[1]), undefined);
+  assert.equal((await first.purgeExpired(new Date().toISOString())).savedPeople, 0);
+  assert.equal(await first.isSaved(saved.id, account.owner), true);
+  const last = await first.openAccount(account, 30); await first.deleteOwnerData(account.owner);
+  assert.equal(await second.findAccount(last), undefined); assert.equal(await first.isSaved(saved.id, account.owner), false);
+  assert.equal(await first.isSaved(saved.id, ownerB), true);
+  assert.equal((await first.pool.query('SELECT 1 FROM accounts WHERE owner_id=$1', [account.owner])).rowCount, 0);
 
 });

@@ -48,7 +48,7 @@ function History({ versions, total, onMore, loadingMore }: { versions: Snapshot[
     {missing > 0 && onMore && <button className="text-button load-older" disabled={loadingMore} onClick={onMore}>{loadingMore ? 'Cargando…' : 'Cargar versiones anteriores (' + missing + ' más)'}</button>}
   </details>;
 }
-export default function App() {
+export default function App({ email, onLogout }: { email?: string; onLogout?: () => void }) {
   const [people, setPeople] = useState<PersonSummary[]>([]);
   const [filter, setFilter] = useState('');
   const [identity, setIdentity] = useState<Identity>({ fullName: '', jurisdiction: 'Mendoza, Argentina', discriminator: '' });
@@ -161,9 +161,10 @@ export default function App() {
     } catch (e) { setError((e as Error).message); }
   }
   async function forgetAll() {
-    if (!window.confirm('¿Borrar todo tu historial en este navegador? Se eliminan tu biblioteca, tus preguntas privadas y tu sesión. No se puede deshacer.')) return;
+    if (!window.confirm((onLogout ? '¿Borrar tu cuenta y todo tu historial?' : '¿Borrar todo tu historial en este navegador?') + ' Se eliminan tu biblioteca, tus preguntas privadas y tu sesión. No se puede deshacer.')) return;
     try {
       await forgetEverything();
+      if (onLogout) return onLogout();
       gate.current.select('forgotten'); setPerson(null); setSelectedId(''); setPeople([]); setView('library'); setShowMethod(false);
       setNotice('Tu historial y tu sesión fueron borrados.'); await refreshList();
     } catch (e) { setError((e as Error).message); }
@@ -212,7 +213,7 @@ export default function App() {
         <span className="person-initial">{p.identity.fullName.slice(0, 1)}</span><span><strong>{p.identity.fullName}</strong><small>{p.identity.discriminator}</small></span>
       </button>)}</div>
       {!people.length && <p className="rail-empty">Las identidades que guardes aparecerán aquí.</p>}
-      <div className="rail-bottom"><Shield size={17} /><div>Sesión de este navegador<small>Historial privado · sin sincronización</small></div></div>
+      <div className="rail-bottom"><Shield size={17} />{onLogout ? <div className="account"><span title={email}>{email}</span><button className="text-button logout" onClick={onLogout}>Cerrar sesión</button></div> : <div>Sesión de este navegador<small>Historial privado · sin sincronización</small></div>}</div>
     </aside>
     <div className="main-shell">
       <header className="topbar"><div>Espacio de trabajo <span>/</span> <strong>{view === 'library' ? 'Investigaciones' : 'Expediente'}</strong></div><button className="text-button" onClick={() => setShowMethod(v => !v)} aria-expanded={showMethod}><BookOpen size={16} /> Metodología y privacidad</button></header>
@@ -222,9 +223,9 @@ export default function App() {
           <p>La IA sintetiza búsquedas por sección. Las fuentes y fechas permiten revisar el respaldo; su presencia no garantiza exactitud. No se asignan porcentajes de integridad ni se certifica cumplimiento de metodologías externas.</p>
           <p>Denuncia, investigación y sentencia son estados distintos. La evidencia insuficiente no demuestra integridad ni culpabilidad. Las versiones anteriores se conservan; los errores no reemplazan resultados válidos.</p>
           <p>Guardar una identidad y abrir datos guardados no consulta Gemini. Investigar envía a Google la identidad y, al actualizar, la versión anterior de la sección. Una pregunta envía su texto y su respuesta previa. No ingreses información sensible.</p>
-          <p>El historial y las preguntas pertenecen a la sesión de este navegador; los informes de registros públicos se comparten como caché. La sesión no es una cuenta recuperable: no se sincroniza y se pierde al borrar la cookie.</p>
+          {onLogout ? <p>Tu biblioteca y tus preguntas se guardan en el servidor y son las mismas en cualquier dispositivo donde entres con tu cuenta de Google. De Google solo recibimos y guardamos tu correo y un identificador de cuenta. Hay un tope diario de consultas por cuenta.</p> : <p>El historial y las preguntas pertenecen a la sesión de este navegador; los informes de registros públicos se comparten como caché. La sesión no es una cuenta recuperable: no se sincroniza y se pierde al borrar la cookie.</p>}
           <p>Trayectoria: 30 días de vigencia. Situación judicial y preguntas: 1 día. Otras secciones: 7 días. Si el servidor tiene activada la actualización automática, renueva en segundo plano las secciones vencidas de las identidades guardadas; no hace seguimiento de documentos nuevos y el proveedor puede volver a buscar toda una sección.</p>
-          <p>Tu historial privado se elimina solo al vencer tu sesión (90 días). Podés borrarlo antes: <button className="text-button" onClick={() => void forgetAll()}><Trash2 size={14} /> Borrar todo mi historial</button></p>
+          <p>{onLogout ? 'Tus datos se conservan hasta que los borres: ' : 'Tu historial privado se elimina solo al vencer tu sesión (90 días). Podés borrarlo antes: '}<button className="text-button" onClick={() => void forgetAll()}><Trash2 size={14} /> {onLogout ? 'Borrar mi cuenta y mis datos' : 'Borrar todo mi historial'}</button></p>
         </section>}
         {error && <div className="alert error" role="alert"><AlertCircle size={19} /><span>{error}</span></div>}
         {notice && <div className="alert notice" role="status">{notice}</div>}
@@ -240,7 +241,7 @@ export default function App() {
           <div className="search-toolbar"><div className="search-field"><label htmlFor="saved-filter">Filtrar por nombre o cargo</label><div><Search size={18} aria-hidden="true" /><input id="saved-filter" value={filter} onChange={e => setFilter(e.target.value)} placeholder="Nombre, cargo o jurisdicción…" /></div></div>
             <div><label htmlFor="library-status">Estado del expediente</label><select id="library-status" value={libraryStatus} onChange={e => setLibraryStatus(e.target.value as 'all' | 'saved' | 'empty')}><option value="all">Todos los registros</option><option value="saved">Con informe guardado</option><option value="empty">Sin informe</option></select></div></div>
           {visiblePeople.length > 0 ? <div className="table-scroll"><table className="people-table"><thead><tr><th>Persona</th><th>Cargo / período</th><th>Última consulta</th><th><span className="sr-only">Acción</span></th></tr></thead><tbody>{visiblePeople.map(p => <tr key={p.id}><td><strong>{p.identity.fullName}</strong><small>{p.identity.jurisdiction}</small></td><td>{p.identity.discriminator}</td><td>{p.updatedAt ? date(p.updatedAt) : 'Sin informe'}</td><td><button className="secondary" aria-label={`Abrir expediente de ${p.identity.fullName}: ${p.identity.discriminator}`} onClick={() => void select(p.id)}>Abrir expediente</button></td></tr>)}</tbody></table></div> : <div className="empty"><Search size={28} /><h2>{people.length ? 'No hay coincidencias guardadas' : 'Elegí una identidad para comenzar'}</h2><p>{people.length ? 'Probá otro nombre, cargo, jurisdicción o estado. Este filtro no busca en internet.' : 'Registrá una identidad para abrir su expediente. La investigación de fuentes se inicia por separado.'}</p>{!people.length && <button className="secondary" onClick={() => setIdentityOpen(true)}>Registrar primera identidad</button>}</div>}
-          <div className="library-footer"><span>{visiblePeople.length} de {people.length} registros</span><span>El historial pertenece a esta sesión del navegador.</span></div>
+          <div className="library-footer"><span>{visiblePeople.length} de {people.length} registros</span><span>{onLogout ? 'Tu biblioteca está disponible en todos tus dispositivos.' : 'El historial pertenece a esta sesión del navegador.'}</span></div>
         </section>}
         {view === 'dossier' && <div className="reports" aria-busy={loading || busy}>
           {loading && <section className="card" role="status">Cargando el expediente guardado…</section>}

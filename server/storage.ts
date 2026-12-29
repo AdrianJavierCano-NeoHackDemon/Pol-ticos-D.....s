@@ -1,5 +1,10 @@
+import type { Account } from './google.js';
 import type { Identity, Person, PersonSummary, SectionId, Snapshot, VersionsPage } from '../shared/contracts.js';
 
+/** Dueño interno de las llamadas en segundo plano: comparte el tope por dueño del presupuesto horario. */
+export const SYSTEM_OWNER = '00000000-0000-4000-8000-000000000000';
+/** Topes de llamadas al proveedor. Los diarios cuentan las últimas 24 horas. */
+export interface CallBudget { hour: number; day?: number; accountDay?: number }
 export interface PurgeResult { sessions: number; savedPeople: number; questions: number; jobs: number }
 export interface ForgetResult { savedPeople: number; questions: number }
 export interface Job { id: string; personId: string; section: SectionId; attempts: number }
@@ -30,12 +35,17 @@ export interface Store {
   /** Versiones de una sección anteriores a `before` (o las últimas), en orden cronológico. */
   versions(id: string, section: SectionId, before: string | undefined, limit: number): Promise<VersionsPage>;
   session(token?: string): Promise<{ owner: string; token?: string }>;
+  /** Cuenta de una sesión vigente. Una sesión anónima no tiene cuenta. */
+  findAccount(token: string): Promise<Account | undefined>;
+  /** Registra la cuenta si es nueva y abre una sesión; devuelve su token. */
+  openAccount(account: Account, days: number): Promise<string>;
+  closeSession(token: string): Promise<void>;
   /** Quita de la biblioteca de `owner` una identidad y sus preguntas; sin `personId`, todo su historial y su sesión. */
   deleteOwnerData(owner: string, personId?: string): Promise<ForgetResult>;
   /** Retención: elimina sesiones vencidas con su historial privado y tareas antiguas. */
   purgeExpired(nowIso: string): Promise<PurgeResult>;
   withLock<T>(key: string, task: () => Promise<T>): Promise<T>;
-  withProviderPermit<T>(owner: string, limit: number, task: () => Promise<T>): Promise<T>;
+  withProviderPermit<T>(owner: string, budget: CallBudget, task: () => Promise<T>): Promise<T>;
   readonly jobs?: JobStore;
   close(): Promise<void>;
 }

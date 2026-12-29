@@ -3,7 +3,8 @@ import {
   SECTION_IDS, PROMPT_VERSION, HISTORY_PAGE, normalize, type SectionId, type Identity, type Person,
   type PersonView, type Snapshot, type ProviderResult, type Freshness, type ResearchResult, type VersionsPage,
 } from '../shared/contracts.js';
-import type { Store } from './storage.js';
+import type { CallBudget, Store } from './storage.js';
+import { identityId } from './store.js';
 import { validateResult } from './evidence.js';
 import { diagnosticFrom, DEFERRABLE_CODES } from './errors.js';
 
@@ -17,10 +18,11 @@ export const TTL_MS: Record<SectionId, number> = {
   transparency: 7 * 86400000, interests: 7 * 86400000, funding: 7 * 86400000, decisions: 7 * 86400000,
 };
 const QUESTION_TTL = 86400000;
+const MAX_SAVED = 200;
 
 export class ResearchService {
   private flights = new Map<string, Promise<void>>();
-  constructor(readonly store: Store, readonly provider: Provider, readonly now = () => Date.now(), private maxCallsPerHour = 60) {}
+  constructor(readonly store: Store, readonly provider: Provider, readonly now = () => Date.now(), private budget: CallBudget = { hour: 60 }) {}
   private freshness(snapshot?: Snapshot): Freshness {
     if (!snapshot) return 'missing';
     return snapshot.promptVersion === PROMPT_VERSION && snapshot.model === this.provider.model &&
@@ -37,7 +39,12 @@ export class ResearchService {
       questionFreshness: Object.fromEntries(Object.entries(p.questions).map(([key, q]) => [key, this.freshness(q.versions.at(-1))])),
     };
   }
-  async create(identity: Identity, owner = 'local') { const p = await this.store.create(identity, new Date(this.now()).toISOString(), owner); return this.view(p.id, owner); }
+  async create(identity: Identity, owner = 'local') {
+    if ((await this.store.summaries(owner)).length >= MAX_SAVED && !await this.store.isSaved(identityId(identity), owner))
+      throw Object.assign(new Error('Biblioteca llena'), { status: 400, code: 'LIBRARY_FULL' });
+    const p = await this.store.create(identity, new Date(this.now()).toISOString(), owner);
+    return this.view(p.id, owner);
+  }
   async list(owner = 'local') {
     return (await this.store.summaries(owner)).sort((a, b) => a.identity.fullName.localeCompare(b.identity.fullName));
   }
@@ -59,15 +66,15 @@ export class ResearchService {
     const updated: SectionId[] = [], reused: SectionId[] = [], errors: ResearchResult['errors'] = [];
     await Promise.all([...new Set(sections)].map(async section => {
       try {
-        // El proceso interno no comparte vuelo con visitantes: cada uno ve solo sus propios errores.
+        // Cada dueño tiene su propio vuelo: el tope agotado de uno no se informa como error de otro.
         // El bloqueo del almacén sigue evitando consultas simultáneas de la misma sección.
-        await this.once((system ? 'system:' : '') + id + ':' + section, () => this.store.withLock(id + ':' + section, async () => {
+        await this.once(owner + ':' + id + ':' + section, () => this.store.withLock(id + ':' + section, async () => {
           const current = await view();
           const changedWhileWaiting = current.sections[section]?.at(-1)?.revision !== initial.sections[section]?.at(-1)?.revision;
           if ((!force || changedWhileWaiting) && current.freshness[section] === 'fresh') { reused.push(section); return; }
           const previous = current.sections[section]?.at(-1);
           try {
-            const result = await this.store.withProviderPermit(owner, this.maxCallsPerHour, () => this.provider.research({
+            const result = await this.store.withProviderPermit(owner, this.budget, () => this.provider.research({
               identity: current.identity, section, previous, since: previous?.updatedAt ?? null,
             }));
             const snapshot = this.snapshot(result, TTL_MS[section]);
@@ -75,8 +82,8 @@ export class ResearchService {
               (p.sections[section] ??= []).push(snapshot); delete p.lastErrors[section];
             });
           } catch (error) {
-            // Quedarse sin cupo en segundo plano no es un dato del informe público.
-            if (system && DEFERRABLE_CODES.has((error as { code?: string })?.code ?? '')) throw error;
+            // Quedarse sin cupo no es un dato del informe, que es compartido entre cuentas.
+            if (DEFERRABLE_CODES.has((error as { code?: string })?.code ?? '')) throw error;
             await this.store.update(id, p => { p.lastErrors[section] = {
               at: new Date(this.now()).toISOString(), message: publicError(error), diagnostic: diagnosticFrom(error),
             }; });
@@ -102,7 +109,7 @@ export class ResearchService {
         throw Object.assign(new Error('Límite de 100 preguntas guardadas por identidad alcanzado'), { status: 400 });
       const previous = current.questions[key]?.versions.at(-1);
       try {
-        const result = await this.store.withProviderPermit(owner, this.maxCallsPerHour, () => this.provider.research({ identity: current.identity, question, previous, since: previous?.updatedAt ?? null }));
+        const result = await this.store.withProviderPermit(owner, this.budget, () => this.provider.research({ identity: current.identity, question, previous, since: previous?.updatedAt ?? null }));
         const snapshot = this.snapshot(result, QUESTION_TTL);
         await this.store.update(id, p => {
           const entry = p.questions[owner + ':' + key] ??= { question, versions: [] };
@@ -145,6 +152,8 @@ export function publicError(error: unknown): string {
     GEMINI_OUTPUT_JSON: 'Gemini respondió con texto que no es JSON válido. No se guardó como informe.',
     GEMINI_OUTPUT_SCHEMA: 'La respuesta de Gemini no cumple la estructura requerida. No se guardó como informe.',
     GEMINI_LOCAL_QUEUE: 'La cola local del proveedor está llena. No se envió esta consulta.',
+    LIBRARY_FULL: 'Tu biblioteca llegó al máximo de ' + MAX_SAVED + ' personas. Quitá alguna para agregar otra.',
+    ACCOUNT_DAILY_BUDGET: 'Usaste todas tus consultas de hoy. Los informes guardados siguen disponibles; probá de nuevo mañana.',
     GEMINI_LOCAL_BUDGET: 'Se alcanzó el límite local de consultas. No se envió esta consulta.',
     EVIDENCE_IDENTITY: 'El proveedor no pudo confirmar la identidad seleccionada. Se conserva el informe anterior.',
     EVIDENCE_REFERENCE: 'La respuesta cita referencias que no aparecen entre sus fuentes. No se guardó como informe válido.',

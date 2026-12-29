@@ -29,11 +29,29 @@ La clave de caché es SHA-256 de nombre, jurisdicción y cargo/período u otro d
 
 Los informes de registros públicos son caché compartida entre visitantes que registran la misma identidad. Cada visitante tiene una cookie de sesión aleatoria HttpOnly y SameSite=Strict, con 90 días de duración. La base solo conserva su hash. Las búsquedas guardadas y preguntas se consultan por propietario de sesión; el texto de una pregunta no se devuelve a otras sesiones ni se usa en un informe público. Una pregunta incluye su propia respuesta previa como contexto, nunca preguntas de terceros.
 
-Las sesiones anónimas no son cuentas con login, recuperación o sincronización entre dispositivos. Borrar la cookie pierde el acceso a ese historial privado; no se debe ingresar información sensible. **Borrado y retención.** Cada visitante puede quitar una identidad de su biblioteca (`DELETE /api/people/:id`, borra el vínculo y sus preguntas privadas sobre esa persona) o borrar todo su historial y su sesión (`DELETE /api/session`, desde "Metodología y privacidad"). El informe público no se borra: es caché compartida con otros visitantes. Al vencer la sesión (90 días) un proceso diario elimina automáticamente su biblioteca y sus preguntas; las tareas terminadas se limpian a los 7 días. Una identidad que nadie guarda deja de actualizarse en segundo plano.
+En uso local sin Google, las sesiones anónimas no son cuentas con login, recuperación o sincronización entre dispositivos. Borrar la cookie pierde el acceso a ese historial privado; no se debe ingresar información sensible. **Borrado y retención.** Cada visitante puede quitar una identidad de su biblioteca (`DELETE /api/people/:id`, borra el vínculo y sus preguntas privadas sobre esa persona) o borrar todo su historial y su sesión (`DELETE /api/session`, desde "Metodología y privacidad"). El informe público no se borra: es caché compartida con otros visitantes. Al vencer la sesión (90 días) un proceso diario elimina automáticamente su biblioteca y sus preguntas; las tareas terminadas se limpian a los 7 días. Una identidad que nadie guarda deja de actualizarse en segundo plano.
 
-No se han implementado OIDC ni cuentas recuperables: siguen pendientes antes de una publicación pública operativa.
+Las cuentas con Google cubren la publicación en internet (ver más abajo). Falta redactar los términos de uso y la política de privacidad.
 
 Investigar envía a Google la identidad, la sección solicitada y la versión anterior de esa sección. Una consulta guardada vigente no envía datos a Google. Las claves, URL de base y cookies no se envían al modelo ni se registran en los errores públicos.
+
+## Publicar en internet
+
+El servidor no arranca con una configuración insegura. Para escuchar fuera del equipo exige estas variables:
+
+| Variable | Valor |
+|---|---|
+| `APP_ORIGIN` | `https://tu-dominio`, exacto y sin barra final |
+| `BIND_HOST` | `0.0.0.0`, o la dirección que pida el alojamiento |
+| `GOOGLE_CLIENT_ID` y `GOOGLE_CLIENT_SECRET` | Credenciales de un cliente OAuth "Aplicación web" de Google Cloud, guardadas como secretos del alojamiento. Su URI de redirección autorizada es `APP_ORIGIN` + `/api/login/callback` |
+
+- Con esas credenciales, toda la API exige una cuenta; solo quedan abiertos `/api/health`, `/api/access` y el ingreso. No hay contraseñas propias. Se guardan el correo y un identificador derivado del de Google. La sesión dura 30 días; vencer no borra los datos de la cuenta. Cada persona puede borrar su cuenta y sus datos desde "Metodología y privacidad".
+- Los informes son una caché compartida: quien registra la misma identidad ve el mismo informe. La biblioteca y las preguntas son privadas de cada cuenta.
+- Topes en 24 horas, con PostgreSQL: `ACCOUNT_CALLS_PER_DAY` por cuenta (12) y `GEMINI_MAX_CALLS_PER_DAY` entre todas (200), además del tope por hora. Investigar una persona usa 4 consultas. Borrar la cuenta y volver a entrar no reinicia el tope.
+- Lo guardado antes en una sesión anónima local no se traslada a una cuenta.
+- Con `APP_ORIGIN` en `https://`, la cookie es siempre `Secure` y se envía HSTS. El cifrado HTTPS lo aporta el alojamiento o un proxy propio.
+- `TRUST_PROXY` indica cuántos proxies hay delante (1 al publicar). Un valor mayor al real permitiría falsear la dirección del visitante y eludir los límites.
+- Las respuestas llevan una política de contenido (CSP) que impide ejecutar scripts ajenos o mostrar la app dentro de otro sitio, y piden a los buscadores que no la indexen.
 
 ## Caché y actualizaciones verificables
 
@@ -66,7 +84,7 @@ El modelo sigue siendo configurable y el valor de ejemplo conserva el del protot
 
 PostgreSQL coordina entre instancias un máximo de 2 llamadas al proveedor simultáneas, con leases de 90 segundos; cada llamada tiene timeout de 60 segundos y un intento de SDK. El presupuesto predeterminado es 60 intentos por hora para toda la aplicación y 20 por sesión, configurable el global mediante `GEMINI_MAX_CALLS_PER_HOUR`. Los fallos cuentan como intentos. No se cuentan lecturas ni aciertos de caché.
 
-Hay un límite HTTP adicional de 30 escrituras por minuto por proceso, JSON de hasta 16 KB y entradas de longitud acotada. Es un freno local, no una defensa distribuida completa contra abuso. No exponer directamente el puerto de Node: conserva loopback; para publicación se necesita proxy HTTPS, `APP_ORIGIN` exacto y `COOKIE_SECURE=true`, límites perimetrales y revisión de autenticación/retención.
+Hay un límite HTTP adicional por visitante: 30 escrituras y 300 lecturas por minuto y 20 ingresos cada 15 minutos, JSON de hasta 16 KB y entradas de longitud acotada. Se cuenta en memoria, por proceso: es un freno contra abuso, no una defensa contra un ataque distribuido.
 
 Los pools de datos y coordinación están separados para evitar agotamiento circular al esperar locks. La base usa índices para secciones/versiones, sesiones y consumo. Este diseño habilita varias instancias; no se midió capacidad de usuarios ni se garantiza una cifra de concurrencia. Las cuotas deben medirse y ajustarse antes de escalar. La cola durable cubre solo las actualizaciones en segundo plano: una petición interrumpida de un visitante no se reintenta sola, y el visitante debe repetirla.
 
