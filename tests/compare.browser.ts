@@ -51,5 +51,9 @@ test('UI del medidor y la comparación: completa datos, muestra veredicto, fuent
   await meter.getByRole('button', { name: 'Ver informe' }).last().click();
   await page.getByRole('button', { name: /^Medidor/ }).click(); await page.getByText('Cómo se calcula').click(); await page.getByText('Acusación formal', { exact: true }).waitFor();
   assert.equal(await fits(), true, 'medidor sin desborde'); await page.setViewportSize({ width: 1280, height: 900 }); await page.screenshot({ path: path.join(output, 'medidor.png'), fullPage: true });
+  await page.getByRole('contentinfo').getByRole('button', { name: 'Responsabilidad e imparcialidad' }).click();
+  await page.getByRole('heading', { name: 'Descargo de responsabilidad' }).waitFor(); await page.getByRole('heading', { name: 'Sin sesgo político' }).waitFor();
+  assert.equal(await page.evaluate(() => window.scrollY), 0); await page.screenshot({ path: path.join(output, 'descargo.png'), fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 }); assert.equal(await fits(), true, 'descargo sin desborde'); await page.screenshot({ path: path.join(output, 'descargo-movil.png'), fullPage: true });
   assert.deepEqual(errors, []);
 });

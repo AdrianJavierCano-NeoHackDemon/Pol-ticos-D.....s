@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AlertCircle, Layers3 } from 'lucide-react';
 import App, { Status } from './App';
+import { Disclaimer, Impartiality } from './Legal';
 import { ACCESS_LOST, getAccess, logout } from './services/geminiService';
 
 type State = { kind: 'loading' | 'open' | 'locked' | 'failed' } | { kind: 'account'; email: string };
@@ -38,5 +39,6 @@ export function Access() {
     </>}
     <dl className="legend"><div><dt><Status status="allegation" /></dt><dd>Alguien lo afirma. No está probado.</dd></div><div><dt><Status status="investigation" /></dt><dd>La Justicia lo investiga. No hay decisión.</dd></div><div><dt><Status status="judgment" /></dt><dd>Hay una decisión judicial.</dd></div></dl>
     <p className="muted">No es lo mismo una denuncia que una sentencia: cada dato lleva su etiqueta.</p>
+    <div className="access-legal"><details><summary>Descargo de responsabilidad</summary><Disclaimer /></details><details><summary>Sin sesgo político</summary><Impartiality /></details></div>
   </div></main>;
 }

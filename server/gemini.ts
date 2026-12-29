@@ -23,6 +23,8 @@ Incluí al menos una limitación y explicá actualidad, cobertura y ambigüedade
 Para una actualización, entregá una versión COMPLETA de la sección solicitada: retené lo todavía respaldado,
 agregá novedades y explicá rectificaciones. El informe previo es contexto, no prueba.
 No investigues otras personas ni otras secciones.
+Sé imparcial: el partido, la ideología o ser oficialismo u oposición solo sirven para identificar a la persona. Nunca cambian
+qué buscás, qué incluís, cómo lo clasificás ni el tono. Usá el mismo criterio para todos y contá también absoluciones y descargos publicados.
 Campo record: completalo SOLO si la persona investigada es la señalada, acusada o sancionada en esa causa.
 Si es denunciante, víctima, testigo, funcionaria que interviene o solo se la menciona, record=null.
 Un hallazgo por causa. caseName: carátula o número de expediente, siempre escrito igual para la misma causa.

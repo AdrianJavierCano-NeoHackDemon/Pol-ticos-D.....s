@@ -43,7 +43,8 @@ test('UI con cuentas: entra con Google simulado, muestra el informe sin bloqueos
     await route.fulfill({ status: 200, headers: { 'content-type': 'text/html', 'set-cookie': headers['set-cookie'] }, body: '<script>location.href=' + JSON.stringify(headers.location) + '</script>' });
   });
   const enter = page.getByRole('link', { name: 'Entrar con Google' });
-  await page.goto(url); await enter.click();
+  await page.goto(url); await page.getByText('Descargo de responsabilidad').click(); await page.getByText('no prueban culpabilidad', { exact: false }).waitFor();
+  await enter.click();
   await page.getByRole('alert').filter({ hasText: 'No se completó el ingreso' }).waitFor(); assert.equal(page.url(), url + '/');
   const output = process.env.UI_OUTPUT_DIR || 'outputs'; await mkdir(output, { recursive: true });
   await page.screenshot({ path: path.join(output, 'acceso.png') });

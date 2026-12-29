@@ -8,6 +8,7 @@ import { listPeople, createPerson, getPerson, researchPerson, askQuestion, getVe
 import { SelectionGuard } from './selection';
 import { measure, STAGES } from '../shared/meter';
 import { Compare } from './Compare';
+import { LegalPage, NOTICE } from './Legal';
 import { MeterPanel, MeterRules } from './Meter';
 import { date, day, evidenceLabel, plainDate, queries } from './format';
 
@@ -70,7 +71,7 @@ export default function App({ email, onLogout }: { email?: string; onLogout?: ()
   const [notice, setNotice] = useState('');
   const [question, setQuestion] = useState('');
   const [loaded, setLoaded] = useState(false);
-  const [view, setView] = useState<'library' | 'dossier' | 'about' | 'compare'>('library');
+  const [view, setView] = useState<'library' | 'dossier' | 'about' | 'compare' | 'legal'>('library');
   const [reportTab, setReportTab] = useState<'report' | 'meter' | 'sources' | 'questions'>('report');
   const [activeSection, setActiveSection] = useState<SectionId>('profile');
   const [identityOpen, setIdentityOpen] = useState(false);
@@ -192,7 +193,7 @@ export default function App({ email, onLogout }: { email?: string; onLogout?: ()
   const completedSections = person ? SECTION_IDS.filter(section => person.sections[section]?.length).length : 0;
   function downloadReport() {
     if (!person) return;
-    const lines = [`# ${person.identity.fullName}`, person.identity.discriminator, person.identity.jurisdiction, '', 'Síntesis asistida por IA. Revisar fuentes y distinguir denuncia, investigación y sentencia. No es una certificación de integridad.', ''];
+    const lines = [`# ${person.identity.fullName}`, person.identity.discriminator, person.identity.jurisdiction, '', NOTICE + ' No es una certificación de integridad.', ''];
     const result = measure(person);
     if (result.kind === 'measured') lines.push('## Medidor de transparencia', `${result.score} de 100, con datos al ${day(result.updatedAt)}. Regla propia de la aplicación sobre antecedentes con fuente; puede contener errores de clasificación.`, '',
       ...(result.cases.length ? result.cases.map(c => `- ${c.name}: ${STAGES[c.stage]}, resta ${c.points}`) : ['- No se encontraron antecedentes que resten puntos en las fuentes consultadas.']), '');
@@ -212,7 +213,7 @@ export default function App({ email, onLogout }: { email?: string; onLogout?: ()
   const latest = versions.at(-1);
   const pendingSections = person ? requested.filter(s => person.freshness[s] !== 'fresh') : [];
   const pendingExtra = person ? EXTRA_SECTIONS.filter(s => person.freshness[s] !== 'fresh') : [];
-  const go = (next: 'library' | 'about' | 'compare') => { setView(next); setNotice(''); setError(''); };
+  const go = (next: 'library' | 'about' | 'compare' | 'legal') => { setView(next); setNotice(''); setError(''); };
   const meter = person ? measure(person) : null;
   const openForm = () => { setView('library'); setIdentityOpen(true); };
   return <div className="app-shell">
@@ -230,6 +231,7 @@ export default function App({ email, onLogout }: { email?: string; onLogout?: ()
       {error && <div className="alert error" role="alert"><AlertCircle size={19} aria-hidden="true" /><span>{error}</span></div>}
       {notice && <div className="alert notice" role="status">{notice}</div>}
       {view === 'compare' && <Compare people={people} onOpen={id => void select(id)} onAdd={openForm} />}
+      {view === 'legal' && <LegalPage />}
       {view === 'about' && <article className="about">
         <h1>Cómo funciona</h1>
         <p className="lead">Buscamos en internet información pública sobre un funcionario y la ordenamos por tema, siempre con el enlace a cada fuente.</p>
@@ -302,6 +304,6 @@ export default function App({ email, onLogout }: { email?: string; onLogout?: ()
         </>}
       </div>}
     </main>
-    <footer>Informes hechos con ayuda de IA a partir de fuentes públicas. Revisá siempre la fuente antes de difundir un dato.</footer>
+    <footer><p>{NOTICE}</p><button className="text-button" onClick={() => { go('legal'); window.scrollTo(0, 0); }}>Responsabilidad e imparcialidad</button></footer>
   </div>;
 }

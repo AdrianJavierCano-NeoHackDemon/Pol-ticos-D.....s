@@ -56,6 +56,7 @@ textarea { min-height: 100px; resize: vertical; }
 .account button { flex-shrink: 0; }
 main { flex: 1; padding-block: 32px 48px; }
 footer { padding-block: 20px 28px; font-size: .8125rem; color: var(--text-secondary); }
+footer p { max-width: 80ch; }
 
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 24px; min-width: 0; }
 .page-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; min-height: 44px; margin-bottom: 20px; }
@@ -174,6 +175,9 @@ details p + p { margin-top: 10px; }
 .about p + p { margin-top: 12px; }
 .about .lead { margin-top: 12px; }
 .about .danger { margin-top: 16px; }
+.about ul, .access-legal ul { margin: 12px 0; padding-left: 1.25rem; display: grid; gap: 8px; }
+.access-legal { width: 100%; display: grid; gap: 8px; }
+.access-legal details > p { margin-top: 10px; }
 .legend { display: grid; gap: 10px; }
 .legend div { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 4px 16px; align-items: center; }
 .access-page { max-width: none; min-height: 100dvh; display: grid; align-items: center; }
