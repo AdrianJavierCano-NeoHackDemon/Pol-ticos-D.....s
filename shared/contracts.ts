@@ -12,10 +12,15 @@ export const SECTION_LABELS: Record<SectionId, string> = {
   decisions: 'Decisiones y compromisos públicos',
 };
 export const PROMPT_VERSION = 'evidence-v2';
+/** Caracteres que PostgreSQL no puede guardar: el nulo y medio par sustituto. */
+const UNSTORABLE = /[\u0000\p{Surrogate}]/u;
+export const plainText = (min: number, max: number) => z.string().trim().min(min).max(max).refine(value => !UNSTORABLE.test(value), 'Caracteres no admitidos');
+/** Limpia todos los textos de una respuesta externa. */
+export const cleanText = <T>(value: T): T => JSON.parse(JSON.stringify(value), (_key, v) => typeof v === 'string' ? v.replace(new RegExp(UNSTORABLE, 'gu'), '') : v) as T;
 export const identitySchema = z.object({
-  fullName: z.string().trim().min(3).max(120),
-  jurisdiction: z.string().trim().min(3).max(120),
-  discriminator: z.string().trim().min(5).max(240),
+  fullName: plainText(3, 120),
+  jurisdiction: plainText(3, 120),
+  discriminator: plainText(5, 240),
 }).strict();
 export type Identity = z.infer<typeof identitySchema>;
 export const normalize = (value: string) => value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -99,4 +104,4 @@ export const researchSchema = z.object({
   sections: z.array(sectionIdSchema).min(1).max(7),
   force: z.boolean().default(false),
 }).strict();
-export const questionSchema = z.object({ question: z.string().trim().min(3).max(1000), force: z.boolean().default(false) }).strict();
+export const questionSchema = z.object({ question: plainText(3, 1000), force: z.boolean().default(false) }).strict();

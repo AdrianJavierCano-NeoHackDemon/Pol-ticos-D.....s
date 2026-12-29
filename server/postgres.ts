@@ -3,20 +3,24 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { PROJECT_ROOT } from './paths.js';
-import { identitySchema, type Identity, type Person, type SectionId, type Snapshot, type VersionsPage } from '../shared/contracts.js';
+import { identitySchema, SECTION_IDS, type Identity, type Person, type SectionId, type Snapshot, type VersionsPage } from '../shared/contracts.js';
 import { identityId } from './store.js';
 import { SYSTEM_OWNER } from './storage.js';
 import type { Account } from './google.js';
 import type { CallBudget, ForgetResult, Job, JobStore, PurgeResult, StaleQuery, Store } from './storage.js';
+/** Consultas simultáneas a la IA, en total y por cuenta: una sola persona no ocupa todos los lugares. */
+const CONCURRENT = 4, OWNER_CONCURRENT = 2;
+/** Alcanza para completar todos los temas de una persona aunque la IA responda lento. */
+const PERMIT_WAIT = 5 * 60000, LOCK_WAIT = 6 * 60000;
+/** Consultas para completar una persona. Con la hora a medio usar, es lo máximo por cuenta. */
+const COMPLETE = SECTION_IDS.length;
+const busy = () => Object.assign(new Error('Demasiadas consultas en espera'), { code: 'PROVIDER_BUSY' });
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 export class PostgresStore implements Store {
   readonly pool: Pool;
-  private lockPool: Pool;
   constructor(url: string) {
     this.pool = new Pool({ connectionString: url, max: 24, connectionTimeoutMillis: 5000, idleTimeoutMillis: 30000 });
-    this.lockPool = new Pool({ connectionString: url, max: 8, connectionTimeoutMillis: 5000, idleTimeoutMillis: 30000 });
-    this.lockPool.on('error', () => console.error('Conexión de coordinación PostgreSQL interrumpida.'));
     this.pool.on('error', () => console.error('Conexión PostgreSQL interrumpida; revisar disponibilidad del servidor.'));
   }
   async migrate() {
@@ -99,7 +103,8 @@ export class PostgresStore implements Store {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query('INSERT INTO people(id,identity,created_at) VALUES($1,$2,$3) ON CONFLICT DO NOTHING', [id, identity, at]);
+      // Actualizar en vez de ignorar bloquea la fila: una limpieza simultánea no puede borrarla antes de guardarla.
+      await client.query('INSERT INTO people(id,identity,created_at) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET id=EXCLUDED.id', [id, identity, at]);
       await client.query('INSERT INTO saved_people(owner_id,person_id) VALUES($1,$2) ON CONFLICT DO NOTHING', [owner, id]);
       await client.query('COMMIT');
     } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
@@ -169,26 +174,21 @@ export class PostgresStore implements Store {
     return token;
   }
   async closeSession(token: string) { await this.pool.query('DELETE FROM sessions WHERE token_hash=$1', [PostgresStore.hash(token)]); }
-  async withLock<T>(key: string, task: () => Promise<T>): Promise<T> {
-    const deadline = Date.now() + 90000;
-    while (Date.now() < deadline) {
-      const client = await this.lockPool.connect();
-      let locked = false;
-      try {
-        locked = (await client.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked', ['integrity:' + key])).rows[0].locked;
-        if (locked) {
-          const result = await task(); return result;
-        }
-      } finally {
-        if (locked) await client.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', ['integrity:' + key]).catch(() => {});
-        client.release();
-      }
-      await pause(200);
+  async withLock<T>(key: string, task: () => Promise<T>, waitMs = LOCK_WAIT): Promise<T> {
+    const token = randomUUID(), deadline = Date.now() + waitMs;
+    while (!(await this.pool.query(`INSERT INTO work_locks(key,token,expires_at) VALUES($1,$2,now()+interval '60 seconds')
+      ON CONFLICT(key) DO UPDATE SET token=EXCLUDED.token, expires_at=EXCLUDED.expires_at WHERE work_locks.expires_at<=now()`, [key, token])).rowCount) {
+      if (Date.now() >= deadline) throw busy();
+      await pause(200 + Math.random() * 300);
     }
-    throw new Error('Tiempo de espera de actualización agotado');
+    // El turno se renueva mientras se trabaja; si el proceso se corta, vence solo.
+    const renew = setInterval(() => { this.pool.query("UPDATE work_locks SET expires_at=now()+interval '60 seconds' WHERE key=$1 AND token=$2", [key, token]).catch(() => {}); }, 15000);
+    renew.unref();
+    try { return await task(); }
+    finally { clearInterval(renew); await this.pool.query('DELETE FROM work_locks WHERE key=$1 AND token=$2', [key, token]).catch(() => {}); }
   }
   async withProviderPermit<T>(owner: string, limits: CallBudget, task: () => Promise<T>): Promise<T> {
-    const lease = randomUUID(), deadline = Date.now() + 90000;
+    const lease = randomUUID(), deadline = Date.now() + (owner === SYSTEM_OWNER ? 60000 : PERMIT_WAIT), concurrent = limits.concurrent ?? CONCURRENT;
     let acquired = false;
     while (!acquired && Date.now() < deadline) {
       const client = await this.pool.connect();
@@ -202,18 +202,21 @@ export class PostgresStore implements Store {
           count(*) FILTER(WHERE started_at >= now()-interval '1 hour' AND owner_id=$1)::int AS personal_hour FROM provider_calls`, [owner])).rows[0];
         if (budget.personal_day >= (limits.accountDay ?? Infinity) && owner !== SYSTEM_OWNER)
           throw Object.assign(new Error('Tope diario de la cuenta alcanzado'), { code: 'ACCOUNT_DAILY_BUDGET' });
-        if (budget.day >= (limits.day ?? Infinity) || budget.hour >= limits.hour || budget.personal_hour >= Math.min(21, limits.hour))
+        if (budget.day >= (limits.day ?? Infinity) || budget.hour >= limits.hour)
           throw Object.assign(new Error('Límite horario de consumo alcanzado'), { code: 'GEMINI_LOCAL_BUDGET' });
-        const count = (await client.query('SELECT count(*)::int AS count FROM provider_leases')).rows[0].count;
-        if (count < 2) {
-          await client.query("INSERT INTO provider_leases(id,expires_at) VALUES($1,now()+interval '90 seconds')", [lease]);
+        // Con lugar de sobra se pueden comparar tres personas en una hora; cuando escasea, a cada cuenta le queda una.
+        if (budget.personal_hour >= (budget.hour * 2 >= limits.hour ? COMPLETE : COMPLETE * 3))
+          throw Object.assign(new Error('Parte horaria de la cuenta alcanzada'), { code: 'ACCOUNT_HOURLY_BUDGET' });
+        const active = (await client.query('SELECT count(*)::int AS total, count(*) FILTER(WHERE owner_id=$1)::int AS own FROM provider_leases', [owner])).rows[0];
+        if (active.total < concurrent && active.own < Math.min(OWNER_CONCURRENT, concurrent)) {
+          await client.query("INSERT INTO provider_leases(id,owner_id,expires_at) VALUES($1,$2,now()+interval '90 seconds')", [lease, owner]);
           await client.query('INSERT INTO provider_calls(owner_id) VALUES($1)', [owner]); acquired = true;
         }
         await client.query('COMMIT');
       } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
-      if (!acquired) await pause(250);
+      if (!acquired) await pause(400 + Math.random() * 400);
     }
-    if (!acquired) throw new Error('Proveedor ocupado; intentá nuevamente');
+    if (!acquired) throw busy();
     try { return await task(); }
     finally { await this.pool.query('DELETE FROM provider_leases WHERE id=$1', [lease]); }
   }
@@ -227,12 +230,24 @@ export class PostgresStore implements Store {
   private async removeOwners(client: Pick<PoolClient, 'query'>, owners: string[], personId?: string): Promise<ForgetResult> {
     const scope = personId ? 'owner_id = ANY($1::uuid[]) AND person_id=$2' : 'owner_id = ANY($1::uuid[])';
     const args = personId ? [owners, personId] : [owners];
-    // Primero el vínculo: espera a una escritura en curso, y lo que ella haya guardado se borra después.
-    const saved = await client.query('DELETE FROM saved_people WHERE ' + scope, args);
+    // Mismo orden de bloqueo que las escrituras: primero la identidad. Espera a las que están en curso.
+    await client.query('SELECT id FROM people WHERE id IN (SELECT person_id FROM saved_people WHERE ' + scope + ') ORDER BY id FOR UPDATE', args);
+    const saved = await client.query('DELETE FROM saved_people WHERE ' + scope + ' RETURNING person_id', args);
     await client.query('DELETE FROM question_versions WHERE ' + scope, args);
     await client.query('DELETE FROM question_errors WHERE ' + scope, args);
     const questions = await client.query('DELETE FROM questions WHERE ' + scope, args);
+    await this.removeOrphans(client, saved.rows.map(row => row.person_id as string));
     return { savedPeople: saved.rowCount ?? 0, questions: questions.rowCount ?? 0 };
+  }
+  /** Borra identidades que nadie guarda y que no llegaron a tener informe: lo que escribió una persona se va con ella. */
+  private async removeOrphans(client: Pick<PoolClient, 'query'>, among?: string[]) {
+    const orphan = 'NOT EXISTS (SELECT 1 FROM saved_people s WHERE s.person_id=p.id) AND NOT EXISTS (SELECT 1 FROM section_versions v WHERE v.person_id=p.id)';
+    const locked = (await client.query(`SELECT id FROM people p WHERE ($1::text[] IS NULL OR id = ANY($1)) AND ${orphan} ORDER BY id FOR UPDATE`, [among ?? null])).rows.map(row => row.id as string);
+    if (!locked.length) return;
+    // Con las filas bloqueadas se vuelve a mirar: alguien pudo guardarlas mientras tanto.
+    const ids = (await client.query(`SELECT id FROM people p WHERE id = ANY($1::text[]) AND ${orphan}`, [locked])).rows.map(row => row.id as string);
+    for (const table of ['research_jobs', 'section_errors']) await client.query(`DELETE FROM ${table} WHERE person_id = ANY($1::text[])`, [ids]);
+    await client.query('DELETE FROM people WHERE id = ANY($1::text[])', [ids]);
   }
   async deleteOwnerData(owner: string, personId?: string): Promise<ForgetResult> {
     const client = await this.pool.connect();
@@ -256,6 +271,8 @@ export class PostgresStore implements Store {
       const accounts = new Set((await client.query('SELECT owner_id FROM accounts WHERE owner_id = ANY($1::uuid[])', [expired])).rows.map(row => row.owner_id as string));
       const owners = expired.filter(owner => !accounts.has(owner));
       const removed = owners.length ? await this.removeOwners(client, owners) : { savedPeople: 0, questions: 0 };
+      await this.removeOrphans(client);
+      await client.query('DELETE FROM work_locks WHERE expires_at < now()');
       const jobs = await client.query("DELETE FROM research_jobs WHERE status IN ('done','failed') AND updated_at < $1::timestamptz - interval '7 days'", [nowIso]);
       await client.query('COMMIT');
       return { sessions: gone.rowCount ?? 0, ...removed, jobs: jobs.rowCount ?? 0 };
@@ -311,5 +328,5 @@ export class PostgresStore implements Store {
     },
     fail: async (id, message, nowIso) => { await this.pool.query("UPDATE research_jobs SET status='failed', lease_expires_at=NULL, last_error=$2, updated_at=$3::timestamptz WHERE id=$1", [id, message.slice(0, 500), nowIso]); },
   };
-  async close() { await Promise.all([this.pool.end(), this.lockPool.end()]); }
+  async close() { await this.pool.end(); }
 }

@@ -56,15 +56,16 @@ test('PostgreSQL real: migraciones, persistencia tras reinicio, caché compartid
   const lowBudget = Number(budgetBefore.rows[0].count);
   await assert.rejects(first.withProviderPermit(ownerB, { hour: lowBudget }, async () => {}), /Límite horario/);
   second = new PostgresStore(db.url);
-  let active = 0, peak = 0;
-  await Promise.all(Array.from({ length: 6 }, (_, i) =>
+  let active = 0, peak = 0, ownPeak = 0; const own = [0, 0];
+  await Promise.all(Array.from({ length: 12 }, (_, i) =>
     (i % 2 ? first! : second!).withProviderPermit(i % 2 ? ownerA : ownerB, { hour: 100 }, async () => {
       active++; peak = Math.max(peak, active);
-      await new Promise(resolve => setTimeout(resolve, 40));
-      active--;
+      own[i % 2]++; ownPeak = Math.max(ownPeak, own[i % 2]);
+      await new Promise(resolve => setTimeout(resolve, 900));
+      active--; own[i % 2]--;
     })
   ));
-  assert.equal(peak, 2, 'el límite simultáneo se comparte entre instancias');
+  assert.equal(peak, 4, 'el límite simultáneo se comparte entre instancias'); assert.equal(ownPeak, 2, 'una cuenta no ocupa todos los lugares');
   await assert.rejects(first.withProviderPermit(ownerB, { hour: 100 }, async () => { throw new Error('fallo simulado'); }), /fallo simulado/);
   assert.equal((await first.pool.query('SELECT count(*)::int AS count FROM provider_leases')).rows[0].count, 0, 'un fallo libera su permiso');
   // Topes diarios: por cuenta y total, contando solo las últimas 24 horas.

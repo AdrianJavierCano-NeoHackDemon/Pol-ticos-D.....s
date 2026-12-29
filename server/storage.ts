@@ -4,7 +4,7 @@ import type { Identity, Person, PersonSummary, SectionId, Snapshot, VersionsPage
 /** Dueño interno de las llamadas en segundo plano: comparte el tope por dueño del presupuesto horario. */
 export const SYSTEM_OWNER = '00000000-0000-4000-8000-000000000000';
 /** Topes de llamadas al proveedor. Los diarios cuentan las últimas 24 horas. */
-export interface CallBudget { hour: number; day?: number; accountDay?: number }
+export interface CallBudget { hour: number; day?: number; accountDay?: number; /** Consultas simultáneas entre todas las cuentas. */ concurrent?: number }
 export interface PurgeResult { sessions: number; savedPeople: number; questions: number; jobs: number }
 export interface ForgetResult { savedPeople: number; questions: number }
 export interface Job { id: string; personId: string; section: SectionId; attempts: number }
@@ -44,7 +44,7 @@ export interface Store {
   deleteOwnerData(owner: string, personId?: string): Promise<ForgetResult>;
   /** Retención: elimina sesiones vencidas con su historial privado y tareas antiguas. */
   purgeExpired(nowIso: string): Promise<PurgeResult>;
-  withLock<T>(key: string, task: () => Promise<T>): Promise<T>;
+  withLock<T>(key: string, task: () => Promise<T>, waitMs?: number): Promise<T>;
   withProviderPermit<T>(owner: string, budget: CallBudget, task: () => Promise<T>): Promise<T>;
   readonly jobs?: JobStore;
   close(): Promise<void>;

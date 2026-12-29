@@ -18,6 +18,8 @@ const port = Number(process.env.PORT || 3001);
 const maxCalls = Number(process.env.GEMINI_MAX_CALLS_PER_HOUR || 60);
 const day = Number(process.env.GEMINI_MAX_CALLS_PER_DAY || 200), accountDay = Number(process.env.ACCOUNT_CALLS_PER_DAY || 21);
 if (![day, accountDay].every(value => Number.isInteger(value) && value > 0)) throw new Error('Topes diarios inválidos');
+const concurrent = Number(process.env.GEMINI_MAX_CONCURRENT || 4);
+if (!Number.isInteger(concurrent) || concurrent < 1 || concurrent > 20) throw new Error('GEMINI_MAX_CONCURRENT debe ser un entero entre 1 y 20');
 if (!Number.isInteger(port) || port < 1 || port > 65535 || !Number.isInteger(maxCalls) || maxCalls < 1) throw new Error('PORT o límite horario inválido');
 if (!['postgres', 'file'].includes(process.env.STORE_DRIVER || 'postgres')) throw new Error('STORE_DRIVER inválido');
 if (production && process.env.STORE_DRIVER === 'file') throw new Error('Producción requiere PostgreSQL');
@@ -27,8 +29,8 @@ const store = process.env.STORE_DRIVER === 'file'
   : new PostgresStore(process.env.DATABASE_URL || (() => { throw new Error('Configurá DATABASE_URL. Para prueba local sin PostgreSQL: STORE_DRIVER=file'); })());
 if (store instanceof PostgresStore) await store.migrate();
 const service = new ResearchService(store, new GeminiProvider({
-  apiKey: process.env.GEMINI_API_KEY, model: process.env.GEMINI_MODEL, maxCallsPerHour: maxCalls,
-}), () => Date.now(), { hour: maxCalls, day, accountDay: network.google ? accountDay : undefined });
+  apiKey: process.env.GEMINI_API_KEY, model: process.env.GEMINI_MODEL, maxCallsPerHour: maxCalls, concurrent,
+}), () => Date.now(), { hour: maxCalls, day, accountDay: network.google ? accountDay : undefined, concurrent });
 // La retención corre siempre (solo PostgreSQL guarda tareas). La actualización automática gasta cuota: es opt-in.
 const refresh = process.env.BACKGROUND_REFRESH === 'true' && !!process.env.GEMINI_API_KEY && !!store.jobs;
 const { batch, intervalMs } = backgroundSettings(process.env);
