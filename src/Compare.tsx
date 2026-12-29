@@ -3,6 +3,7 @@ import { ArrowRight, RefreshCw } from 'lucide-react';
 import { SECTION_IDS, SECTION_LABELS, type PersonSummary, type PersonView } from '../shared/contracts';
 import { compare, measure } from '../shared/meter';
 import { getPerson, researchPerson } from './services/geminiService';
+import { BlackoutNote, PollsNote, PublishedPollCard } from './Polls';
 import { CaseList, MeterGauge, MeterRules } from './Meter';
 import { day, evidenceLabel, queries } from './format';
 
@@ -48,11 +49,11 @@ export function Compare({ people, onOpen, onAdd }: { people: PersonSummary[]; on
           <div className="cell-actions">{missing.length > 0 && <button disabled={busy.includes(person.id)} onClick={() => void complete(person)}><RefreshCw size={16} className={busy.includes(person.id) ? 'spin' : undefined} aria-hidden="true" /> {busy.includes(person.id) ? 'Buscando…' : 'Completar datos (' + queries(missing.length) + ')'}</button>}
             <button className="secondary" onClick={() => onOpen(person.id)}>Ver informe <ArrowRight size={16} aria-hidden="true" /></button></div></div>;
       })}</div></section>
-      {SECTION_IDS.map(section => <section key={section} aria-label={SECTION_LABELS[section]}><h2>{SECTION_LABELS[section]}</h2><div className={columns}>{entries.map(({ person, name }) => {
+      {SECTION_IDS.map(section => <section key={section} aria-label={SECTION_LABELS[section]}><h2>{SECTION_LABELS[section]}</h2>{section === 'polls' && <PollsNote />}{section === 'polls' && chosen[0].pollBlackout ? <BlackoutNote blackout={chosen[0].pollBlackout} /> : <div className={columns}>{entries.map(({ person, name }) => {
         const snapshot = person.sections[section]?.at(-1);
-        return <div className="panel" key={person.id}><h3>{name}</h3>{snapshot ? <><span className={'badge evidence-' + snapshot.content.evidence}>{evidenceLabel[snapshot.content.evidence]}</span><p className="summary">{snapshot.content.summary}</p>
+        return <div className="panel" key={person.id}><h3>{name}</h3>{snapshot ? <><span className={'badge evidence-' + snapshot.content.evidence}>{evidenceLabel[snapshot.content.evidence]}</span><p className="summary">{snapshot.content.summary}</p>{section === 'polls' && snapshot.content.findings.map((f, i) => f.poll && <PublishedPollCard key={i} poll={f.poll} />)}
           <div className="source-links">{[...new Set(snapshot.content.findings.flatMap(f => f.sourceUrls))].map((url, i) => <a href={url} key={url} target="_blank" rel="noopener noreferrer">Fuente {i + 1}</a>)}</div><p className="muted">Consultado el {day(snapshot.updatedAt)}</p></> : <p className="muted">Sin consultar.</p>}</div>;
-      })}</div></section>)}
+      })}</div>}</section>)}
     </>}
   </div>;
 }

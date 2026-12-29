@@ -1,15 +1,16 @@
 import { z } from 'zod';
+import type { Blackout } from './polls.js';
 
-export const SECTION_IDS = ['profile', 'assets', 'legal', 'transparency', 'interests', 'funding', 'decisions'] as const;
+export const SECTION_IDS = ['profile', 'assets', 'legal', 'transparency', 'interests', 'funding', 'decisions', 'polls'] as const;
 export const sectionIdSchema = z.enum(SECTION_IDS);
 export type SectionId = z.infer<typeof sectionIdSchema>;
 export const BASE_SECTIONS: SectionId[] = ['profile', 'assets', 'legal', 'transparency'];
-export const EXTRA_SECTIONS: SectionId[] = ['interests', 'funding', 'decisions'];
+export const EXTRA_SECTIONS: SectionId[] = ['interests', 'funding', 'decisions', 'polls'];
 export const SECTION_LABELS: Record<SectionId, string> = {
   profile: 'Trayectoria pública', assets: 'Patrimonio y declaraciones',
   legal: 'Situación judicial', transparency: 'Transparencia y rendición de cuentas',
   interests: 'Vínculos y conflictos de interés', funding: 'Financiamiento electoral',
-  decisions: 'Decisiones y compromisos públicos',
+  decisions: 'Decisiones y compromisos públicos', polls: 'Encuestas y sondeos',
 };
 export const PROMPT_VERSION = 'evidence-v2';
 export const identitySchema = z.object({
@@ -39,6 +40,13 @@ export const caseMatterSchema = z.enum(['corruption', 'criminal', 'performance']
 export type CaseMatter = z.infer<typeof caseMatterSchema>;
 export const caseStageSchema = z.enum(['reported', 'investigated', 'charged', 'sanctioned', 'final', 'closed']);
 export type CaseStage = z.infer<typeof caseStageSchema>;
+/** Ficha de una encuesta publicada. Lo que la fuente no informa queda nulo y se muestra como faltante. */
+export const publishedPollSchema = z.object({
+  pollster: z.string().trim().min(2).max(200), sponsor: z.string().trim().min(2).max(200).nullable(),
+  fieldwork: z.string().trim().min(4).max(100).nullable(), sample: z.number().int().positive().nullable(), margin: z.number().min(0).max(100).nullable(),
+  results: z.array(z.object({ name: z.string().trim().min(1).max(120), percent: z.number().min(0).max(100) }).strict()).min(1).max(20),
+}).strict();
+export type PublishedPoll = z.infer<typeof publishedPollSchema>;
 export const findingSchema = z.object({
   text: z.string().trim().min(1).max(4000),
   status: z.enum(['public_record', 'allegation', 'investigation', 'judgment', 'unverified']),
@@ -46,6 +54,7 @@ export const findingSchema = z.object({
   eventDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
   /** Antecedente que alimenta el medidor. Nulo si el hallazgo no es una causa o sanción contra esta persona. */
   record: z.object({ caseName: z.string().trim().min(3).max(200), matter: caseMatterSchema, stage: caseStageSchema }).strict().nullable().default(null),
+  poll: publishedPollSchema.nullable().default(null),
 }).strict();
 export const contentSchema = z.object({
   identityConfirmed: z.boolean(),
@@ -85,6 +94,8 @@ export type Freshness = 'missing' | 'fresh' | 'stale';
 export interface PersonView extends Person {
   freshness: Record<SectionId, Freshness>;
   questionFreshness: Record<string, Freshness>;
+  /** Si hay veda, la sección de encuestas no viaja. */
+  pollBlackout?: Blackout | null;
 }
 export interface PersonSummary { id: string; identity: Identity; updatedAt: string | null }
 export interface ResearchResult { person: PersonView; updated: SectionId[]; reused: SectionId[]; errors: { section: SectionId; message: string; code?: string }[] }
@@ -96,7 +107,7 @@ export const versionsQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(50).default(HISTORY_PAGE),
 }).strict();
 export const researchSchema = z.object({
-  sections: z.array(sectionIdSchema).min(1).max(7),
+  sections: z.array(sectionIdSchema).min(1).max(SECTION_IDS.length),
   force: z.boolean().default(false),
 }).strict();
 export const questionSchema = z.object({ question: z.string().trim().min(3).max(1000), force: z.boolean().default(false) }).strict();

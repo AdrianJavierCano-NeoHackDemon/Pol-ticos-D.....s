@@ -170,6 +170,19 @@ details p + p { margin-top: 10px; }
 .compare-row .summary { margin: 10px 0; font-size: .9375rem; }
 .cell-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
 
+.polls { display: grid; gap: 20px; }
+.polls .alert { margin: 0; }
+.polls form { margin-top: 16px; }
+.poll .picker label { flex: 1 1 220px; }
+.poll-option { display: grid; grid-template-columns: 1fr 1fr auto; gap: 12px 18px; align-items: end; margin-top: 16px; }
+.bars { display: grid; gap: 14px; margin: 14px 0; max-width: 520px; }
+.bars svg { display: block; margin-top: 4px; }
+.published-poll { margin: 6px 0; max-width: 520px; }
+.published-poll h4 { margin: 0; font-size: 1rem; font-weight: 600; }
+.published-poll dl { display: grid; gap: 4px; font-size: .875rem; }
+.published-poll dl div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 16px; }
+.published-poll dt { color: var(--text-secondary); }
+
 .about { max-width: 70ch; }
 .about h2 { margin: 32px 0 10px; }
 .about p + p { margin-top: 12px; }
@@ -216,6 +229,7 @@ details p + p { margin-top: 10px; }
   .access-content h1 { font-size: 1.75rem; }
   .account > span, span.account { display: none; }
   .topbar .nav-item { white-space: nowrap; font-size: .875rem; padding-inline: .7rem; }
+  .poll-option { grid-template-columns: minmax(0, 1fr); }
   .header-actions > button, .refresh-section { font-size: .875rem; }
   .panel { padding: 18px 16px; }
   .search-toolbar { grid-template-columns: minmax(0, 1fr) 130px; }

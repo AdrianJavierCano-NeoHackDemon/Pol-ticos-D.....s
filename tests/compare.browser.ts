@@ -18,7 +18,7 @@ test('UI del medidor y la comparación: completa datos, muestra veredicto, fuent
   provider.result = () => {
     const r = validResult(), accused = request!.identity.fullName === 'Bruno Ficticio';
     r.content.summary = 'DATOS DE PRUEBA. Resumen ficticio para comparar.';
-    if (accused && request!.section === 'legal') r.content.findings.push({ text: 'Fue imputado en una causa ficticia.', status: 'investigation', sourceUrls: [source.url], eventDate: '2026-02-03', record: { caseName: 'Causa ficticia 123', matter: 'corruption', stage: 'charged' } });
+    if (accused && request!.section === 'legal') r.content.findings.push({ text: 'Fue imputado en una causa ficticia.', status: 'investigation', sourceUrls: [source.url], eventDate: '2026-02-03', record: { caseName: 'Causa ficticia 123', matter: 'corruption', stage: 'charged' }, poll: null });
     return r;
   };
   const port = await availablePort(), url = 'http://127.0.0.1:' + port;
@@ -38,7 +38,7 @@ test('UI del medidor y la comparación: completa datos, muestra veredicto, fuent
   const verdict = page.getByRole('region', { name: 'Veredicto' });
   await verdict.getByText('faltan datos suficientes de Alba Ficticia y Bruno Ficticio', { exact: false }).waitFor();
   assert.equal(provider.calls.length, 0, 'comparar no gasta consultas por sí solo');
-  for (let left = 2; left; left--) { await page.getByRole('button', { name: 'Completar datos (7 consultas)' }).first().click(); await page.waitForFunction(n => [...document.querySelectorAll('button')].filter(b => /Completar datos|Buscando/.test(b.textContent!)).length === n, left - 1); }
+  for (let left = 2; left; left--) { await page.getByRole('button', { name: 'Completar datos (8 consultas)' }).first().click(); await page.waitForFunction(n => [...document.querySelectorAll('button')].filter(b => /Completar datos|Buscando/.test(b.textContent!)).length === n, left - 1); }
   await verdict.getByText('Alba Ficticia registra menos antecedentes que Bruno Ficticio', { exact: false }).waitFor();
   const meter = page.getByRole('region', { name: 'Medidor', exact: true });
   await meter.getByText('70 de 100').waitFor(); await meter.getByText('Causa ficticia 123').waitFor();

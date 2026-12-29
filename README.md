@@ -47,7 +47,7 @@ El servidor no arranca con una configuración insegura. Para escuchar fuera del 
 
 - Con esas credenciales, toda la API exige una cuenta; solo quedan abiertos `/api/health`, `/api/access` y el ingreso. No hay contraseñas propias. Se guardan el correo y un identificador derivado del de Google. La sesión dura 30 días; vencer no borra los datos de la cuenta. Cada persona puede borrar su cuenta y sus datos desde "Cómo funciona".
 - Los informes son una caché compartida: quien registra la misma identidad ve el mismo informe. La biblioteca y las preguntas son privadas de cada cuenta.
-- Topes en 24 horas, con PostgreSQL: `ACCOUNT_CALLS_PER_DAY` por cuenta (21, para comparar tres personas completas) y `GEMINI_MAX_CALLS_PER_DAY` entre todas (200), además del tope por hora. Investigar una persona usa 4 consultas; con todos los temas, 7. Borrar la cuenta y volver a entrar no reinicia el tope.
+- Topes en 24 horas, con PostgreSQL: `ACCOUNT_CALLS_PER_DAY` por cuenta (24, para comparar tres personas completas) y `GEMINI_MAX_CALLS_PER_DAY` entre todas (200), además del tope por hora. Investigar una persona usa 4 consultas; con todos los temas, 8. Borrar la cuenta y volver a entrar no reinicia el tope.
 - Lo guardado antes en una sesión anónima local no se traslada a una cuenta.
 - Con `APP_ORIGIN` en `https://`, la cookie es siempre `Secure` y se envía HSTS. El cifrado HTTPS lo aporta el alojamiento o un proxy propio.
 - `TRUST_PROXY` indica cuántos proxies hay delante (1 al publicar). Un valor mayor al real permitiría falsear la dirección del visitante y eludir los límites.
@@ -82,6 +82,15 @@ El servidor no arranca con una configuración insegura. Para escuchar fuera del 
 - El veredicto compara de 2 a 3 personas con esas reglas y exige datos de todas. Una diferencia menor a 5 puntos se informa como no relevante. No evalúa propuestas ni recomienda a quién votar.
 - Los pesos son una decisión editorial de esta aplicación, no un estándar oficial. La clasificación depende de la IA: requiere revisión humana antes de difundirse.
 
+## Encuestas
+
+Hay dos clases, siempre separadas del medidor y del veredicto.
+
+- **Publicadas** (sección `polls` del informe): encuestas de consultoras y medios, con ficha técnica y fuente. Lo que la fuente no informa se muestra como faltante; nunca se estima ni se promedia.
+- **Propias** (pestaña Encuestas): las crea quien tenga su correo en `ADMIN_EMAILS`. Sin cuentas, en uso local, administra quien usa el equipo. Un voto por cuenta de Google, que no se puede cambiar. Los candidatos no se editan después de publicar.
+- **Secreto del voto:** se suma un total por candidato y se guarda aparte una marca que impide votar dos veces, sin opción ni hora. Los resultados aparecen desde 10 votos y solo a quien ya votó o al cerrar. No es una muestra representativa y alguien con varias cuentas de Google puede votar varias veces.
+- **Veda:** ocho días antes de cada fecha de elección cargada, y hasta las 21 de ese día, el servidor retira las encuestas publicadas y los resultados propios, y rechaza votos y búsquedas. Se basa en la Ley 26.215 (art. 44 quáter) y el Código Electoral Nacional (art. 71). **Si no se cargan las fechas, no se aplica.** Las respuestas privadas ya guardadas en “Mis preguntas” no se revisan.
+
 ## Evidencia, fuentes y límites
 
 El servidor exige JSON validado con Zod. Denuncia/alegación, investigación judicial, sentencia, registro público y no verificado son categorías distintas. No se aceptan puntajes arbitrarios ni hallazgos verificables sin referencias presentes en las fuentes de búsqueda. “Evidencia insuficiente” es un estado válido; no significa integridad ni culpabilidad.
@@ -92,7 +101,7 @@ El modelo sigue siendo configurable y el valor de ejemplo conserva el del protot
 
 ## Concurrencia y consumo
 
-PostgreSQL coordina entre instancias un máximo de 2 llamadas al proveedor simultáneas, con leases de 90 segundos; cada llamada tiene timeout de 60 segundos y un intento de SDK. El presupuesto predeterminado es 60 intentos por hora para toda la aplicación y 21 por sesión, configurable el global mediante `GEMINI_MAX_CALLS_PER_HOUR`. Los fallos cuentan como intentos. No se cuentan lecturas ni aciertos de caché.
+PostgreSQL coordina entre instancias un máximo de 2 llamadas al proveedor simultáneas, con leases de 90 segundos; cada llamada tiene timeout de 60 segundos y un intento de SDK. El presupuesto predeterminado es 60 intentos por hora para toda la aplicación y 24 por sesión, configurable el global mediante `GEMINI_MAX_CALLS_PER_HOUR`. Los fallos cuentan como intentos. No se cuentan lecturas ni aciertos de caché.
 
 Hay un límite HTTP adicional por visitante: 30 escrituras y 300 lecturas por minuto y 20 ingresos cada 15 minutos, JSON de hasta 16 KB y entradas de longitud acotada. Se cuenta en memoria, por proceso: es un freno contra abuso, no una defensa contra un ataque distribuido.
 

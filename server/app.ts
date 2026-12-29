@@ -1,8 +1,10 @@
 import express, { type ErrorRequestHandler } from 'express';
 import path from 'node:path';
-import { ZodError } from 'zod';
+import { z, ZodError } from 'zod';
 import { identitySchema, researchSchema, questionSchema, sectionIdSchema, versionsQuerySchema } from '../shared/contracts.js';
 import { ResearchService, publicError } from './research.js';
+import { newElectionSchema, newPollSchema, voteSchema } from '../shared/polls.js';
+import { PollError, PollService } from './polls.js';
 import { VisitorLimit } from './access.js';
 import { CALLBACK_PATH, type GoogleLogin } from './google.js';
 
@@ -20,6 +22,8 @@ export interface AppOptions {
   loginLimit?: number;
   /** Con Google, toda la API exige una cuenta. Sin él, cada navegador tiene una sesión anónima (uso local). */
   google?: GoogleLogin;
+  /** Correos de Google que administran las encuestas. Sin cuentas (uso local) administra quien usa el equipo. */
+  admins?: ReadonlySet<string>;
   /** Cantidad de proxies propios delante del servidor, para conocer la dirección real del visitante. */
   trustProxy?: number;
 }
@@ -96,11 +100,11 @@ export function createApp(service: ResearchService, options: AppOptions = {}) {
     if (google) {
       const account = await accountOf(req);
       if (!account) { res.status(401).json({ error: 'Entrá con tu cuenta para continuar.' }); return false; }
-      res.locals.owner = account.owner; return true;
+      res.locals.owner = account.owner; res.locals.admin = options.admins?.has(account.email.toLowerCase()) ?? false; return true;
     }
     const cookie = cookieOf(req);
     const session = await service.store.session(cookie);
-    res.locals.owner = session.owner;
+    res.locals.owner = session.owner; res.locals.admin = true;
     res.setHeader('Vary', 'Cookie');
     if (session.token) res.cookie('integrity_session', session.token, { ...cookieOptions, maxAge: 90 * 86400000 });
     return true;
@@ -128,15 +132,29 @@ export function createApp(service: ResearchService, options: AppOptions = {}) {
     const body = questionSchema.parse(req.body);
     res.json(await service.ask(String(req.params.id), body.question, body.force, res.locals.owner));
   }));
+  const polls = new PollService(service.store, service.now);
+  const admin = (handler: (req: express.Request) => Promise<void>) => route(async (req, res) => {
+    if (!res.locals.admin) throw new PollError(403, 'Solo quien administra puede hacer esto.');
+    await handler(req); res.status(204).end();
+  });
+  const idOf = (req: express.Request) => z.string().uuid().parse(req.params.id);
+  app.get('/api/polls', route(async (_req, res) => res.json(await polls.page(res.locals.owner, res.locals.admin))));
+  app.post('/api/polls/:id/vote', route(async (req, res) => { await polls.vote(idOf(req), voteSchema.parse(req.body).option, res.locals.owner); res.status(204).end(); }));
+  app.post('/api/polls', admin(req => polls.create(newPollSchema.parse(req.body))));
+  app.post('/api/polls/:id/close', admin(req => polls.close(idOf(req))));
+  app.delete('/api/polls/:id', admin(req => polls.remove(idOf(req))));
+  app.post('/api/elections', admin(req => polls.addElection(newElectionSchema.parse(req.body))));
+  app.delete('/api/elections/:id', admin(req => polls.removeElection(idOf(req))));
   app.use('/api', (_req, res) => res.status(404).json({ error: 'Ruta no encontrada' }));
   if (options.staticDir) {
     app.use(express.static(options.staticDir));
     app.get('*', (_req, res) => res.sendFile(path.resolve(options.staticDir!, 'index.html')));
   }
   const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
+    if (error instanceof PollError) { res.status(error.status).json({ error: error.message }); return; }
     const status = error instanceof ZodError ? 400 :
       (typeof error.status === 'number' && [400, 404, 413].includes(error.status) ? error.status : 502);
-    const message = error instanceof ZodError ? 'Datos inválidos o incompletos. Verificá identidad, sección y pregunta.' :
+    const message = error instanceof ZodError ? 'Datos inválidos o incompletos. Revisá lo que cargaste.' :
       status === 404 ? 'Identidad no encontrada' : status === 413 ? 'Solicitud demasiado extensa' : publicError(error);
     res.status(status).json({ error: message });
   };

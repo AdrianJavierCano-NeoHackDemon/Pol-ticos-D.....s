@@ -55,7 +55,7 @@ test('UI con cuentas: entra con Google simulado, muestra el informe sin bloqueos
   assert.equal(await chip.evaluate(e => getComputedStyle(e).color), 'rgb(1, 2, 3)', 'los estilos de las sugerencias funcionan');
   await page.reload(); await page.getByRole('button', { name: 'Cerrar sesión' }).click(); await enter.waitFor();
   await page.reload(); await enter.click();
-  await page.getByRole('button', { name: 'Cómo funciona' }).click();
+  await page.getByRole('button', { name: 'Ayuda' }).click();
   await page.getByRole('button', { name: 'Borrar mi cuenta y mis datos' }).click(); await enter.waitFor();
   assert.equal((await service.list(owner)).length, 0);
   assert.deepEqual(problems, []);
