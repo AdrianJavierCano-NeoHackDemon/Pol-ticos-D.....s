@@ -4,9 +4,10 @@ Pensada para cualquier persona, sin conocimientos previos, en computadora y celu
 
 - **Acceso** (`src/Access.tsx`): explica qué hace la app y la diferencia entre denuncia, investigación y sentencia. Solo aparece cuando hay cuentas configuradas.
 - **Mis personas**: lista guardada con búsqueda local. Sin personas guardadas, muestra directamente el formulario para agregar la primera.
-- **Informe**: un tema por vez, con pestañas de fuentes y preguntas privadas. Cada botón que consulta a Gemini dice cuántas consultas usa como máximo; si no hay nada vencido, no se ofrece actualizar todo.
+- **Informe**: un tema por vez, con pestañas de medidor, fuentes y preguntas privadas. Cada botón que consulta a Gemini dice cuántas consultas usa como máximo; si no hay nada vencido, no se ofrece actualizar todo.
+- **Comparar**: de 2 a 3 personas de la lista, con veredicto por reglas, medidor y resumen por tema. Abrirla no gasta consultas.
 - **Cómo funciona**: etiquetas, límites, vigencia, privacidad y borrado de datos.
 
-Criterios: denuncia, investigación y sentencia se distinguen por texto e ícono además del color; sin puntajes; botones de al menos 44 px; se respeta la preferencia de reducir movimiento.
+Criterios: denuncia, investigación y sentencia se distinguen por texto e ícono además del color; botones de al menos 44 px; se respeta la preferencia de reducir movimiento.
 
 `npm run test:ui` recorre todo en un navegador real con datos ficticios, incluido un ancho de 390 px sin desborde. No se hizo una auditoría completa de accesibilidad.

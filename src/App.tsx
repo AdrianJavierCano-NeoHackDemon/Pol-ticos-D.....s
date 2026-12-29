@@ -6,9 +6,11 @@ import {
 } from '../shared/contracts';
 import { listPeople, createPerson, getPerson, researchPerson, askQuestion, getVersions, forgetPerson, forgetEverything } from './services/geminiService';
 import { SelectionGuard } from './selection';
+import { measure, STAGES } from '../shared/meter';
+import { Compare } from './Compare';
+import { MeterPanel, MeterRules } from './Meter';
+import { date, day, evidenceLabel, plainDate, queries } from './format';
 
-const date = (value: string) => new Date(value).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' });
-const day = (value: string) => new Date(value).toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' });
 const freshnessLabel: Record<Freshness, string> = { fresh: 'Al día', stale: 'Desactualizada', missing: 'Sin consultar' };
 const statusIcon = { public_record: FileText, allegation: Megaphone, investigation: Scale, judgment: Gavel, unverified: CircleHelp };
 /** Denuncia, investigación y sentencia se distinguen por texto e ícono, no solo por color. */
@@ -16,7 +18,6 @@ export function Status({ status }: { status: keyof typeof LEGAL_LABELS }) {
   const Icon = statusIcon[status];
   return <span className={'badge status-' + status}><Icon size={14} aria-hidden="true" /> {LEGAL_LABELS[status]}</span>;
 }
-const evidenceLabel = { supported: 'Con respaldo documental', partial: 'Evidencia parcial', insufficient: 'Evidencia insuficiente' };
 
 export function Evidence({ snapshot }: { snapshot: Snapshot }) {
   const { content, grounding } = snapshot;
@@ -25,7 +26,7 @@ export function Evidence({ snapshot }: { snapshot: Snapshot }) {
     <p className="summary">{content.summary}</p>
     <ul className="findings">{content.findings.map((finding, i) => <li key={i}>
       <Status status={finding.status} />
-      {finding.eventDate && <span className="muted"> Fecha del hecho: {finding.eventDate.split('-').reverse().join('/')}</span>}
+      {finding.eventDate && <span className="muted"> Fecha del hecho: {plainDate(finding.eventDate)}</span>}
       <p>{finding.text}</p>
       <div className="source-links">{finding.sourceUrls.map((url, j) =>
         <a href={url} key={url} target="_blank" rel="noopener noreferrer">Fuente {j + 1}</a>)}</div>
@@ -69,8 +70,8 @@ export default function App({ email, onLogout }: { email?: string; onLogout?: ()
   const [notice, setNotice] = useState('');
   const [question, setQuestion] = useState('');
   const [loaded, setLoaded] = useState(false);
-  const [view, setView] = useState<'library' | 'dossier' | 'about'>('library');
-  const [reportTab, setReportTab] = useState<'report' | 'sources' | 'questions'>('report');
+  const [view, setView] = useState<'library' | 'dossier' | 'about' | 'compare'>('library');
+  const [reportTab, setReportTab] = useState<'report' | 'meter' | 'sources' | 'questions'>('report');
   const [activeSection, setActiveSection] = useState<SectionId>('profile');
   const [identityOpen, setIdentityOpen] = useState(false);
   const [libraryStatus, setLibraryStatus] = useState<'all' | 'saved' | 'empty'>('all');
@@ -192,6 +193,9 @@ export default function App({ email, onLogout }: { email?: string; onLogout?: ()
   function downloadReport() {
     if (!person) return;
     const lines = [`# ${person.identity.fullName}`, person.identity.discriminator, person.identity.jurisdiction, '', 'Síntesis asistida por IA. Revisar fuentes y distinguir denuncia, investigación y sentencia. No es una certificación de integridad.', ''];
+    const result = measure(person);
+    if (result.kind === 'measured') lines.push('## Medidor de transparencia', `${result.score} de 100, con datos al ${day(result.updatedAt)}. Regla propia de la aplicación sobre antecedentes con fuente; puede contener errores de clasificación.`, '',
+      ...(result.cases.length ? result.cases.map(c => `- ${c.name}: ${STAGES[c.stage]}, resta ${c.points}`) : ['- No se encontraron antecedentes que resten puntos en las fuentes consultadas.']), '');
     for (const section of SECTION_IDS) {
       const snapshot = person.sections[section]?.at(-1);
       if (!snapshot) continue;
@@ -208,8 +212,8 @@ export default function App({ email, onLogout }: { email?: string; onLogout?: ()
   const latest = versions.at(-1);
   const pendingSections = person ? requested.filter(s => person.freshness[s] !== 'fresh') : [];
   const pendingExtra = person ? EXTRA_SECTIONS.filter(s => person.freshness[s] !== 'fresh') : [];
-  const queries = (n: number) => n === 1 ? '1 consulta' : n + ' consultas';
-  const go = (next: 'library' | 'about') => { setView(next); setNotice(''); setError(''); };
+  const go = (next: 'library' | 'about' | 'compare') => { setView(next); setNotice(''); setError(''); };
+  const meter = person ? measure(person) : null;
   const openForm = () => { setView('library'); setIdentityOpen(true); };
   return <div className="app-shell">
     <a className="skip-link" href="#contenido">Ir al contenido</a>
@@ -217,6 +221,7 @@ export default function App({ email, onLogout }: { email?: string; onLogout?: ()
       <div className="brand"><Layers3 size={22} aria-hidden="true" /><span>Monitor de Integridad <small>Mendoza</small></span></div>
       <nav aria-label="Navegación principal">
         <button className="nav-item" aria-current={view === 'library' ? 'page' : undefined} onClick={() => go('library')}>Mis personas</button>
+        <button className="nav-item" aria-current={view === 'compare' ? 'page' : undefined} onClick={() => go('compare')}>Comparar</button>
         <button className="nav-item" aria-current={view === 'about' ? 'page' : undefined} onClick={() => go('about')}>Cómo funciona</button>
       </nav>
       {onLogout ? <div className="account"><span title={email}>{email}</span><button className="nav-item" onClick={onLogout}><LogOut size={16} aria-hidden="true" /> Cerrar sesión</button></div> : <span className="account">Sesión de este navegador</span>}
@@ -224,6 +229,7 @@ export default function App({ email, onLogout }: { email?: string; onLogout?: ()
     <main id="contenido">
       {error && <div className="alert error" role="alert"><AlertCircle size={19} aria-hidden="true" /><span>{error}</span></div>}
       {notice && <div className="alert notice" role="status">{notice}</div>}
+      {view === 'compare' && <Compare people={people} onOpen={id => void select(id)} onAdd={openForm} />}
       {view === 'about' && <article className="about">
         <h1>Cómo funciona</h1>
         <p className="lead">Buscamos en internet información pública sobre un funcionario y la ordenamos por tema, siempre con el enlace a cada fuente.</p>
@@ -235,8 +241,10 @@ export default function App({ email, onLogout }: { email?: string; onLogout?: ()
           <div><dt><Status status="public_record" /></dt><dd>Figura en un registro o documento público.</dd></div>
           <div><dt><Status status="unverified" /></dt><dd>Apareció en la búsqueda, pero ninguna fuente lo respalda.</dd></div>
         </dl>
+        <h2>Medidor de transparencia</h2>
+        <MeterRules />
         <h2>Qué no hace</h2>
-        <p>La IA sintetiza búsquedas por sección. Las fuentes y fechas permiten revisar el respaldo; su presencia no garantiza exactitud. No se asignan porcentajes de integridad ni se certifica cumplimiento de metodologías externas.</p>
+        <p>La IA sintetiza búsquedas por sección. Las fuentes y fechas permiten revisar el respaldo; su presencia no garantiza exactitud. El medidor cuenta antecedentes publicados: no certifica honestidad ni cumplimiento de metodologías externas, y no dice a quién votar.</p>
         <p>La evidencia insuficiente no demuestra integridad ni culpabilidad. Las versiones anteriores se conservan; los errores no reemplazan resultados válidos.</p>
         <h2>Cuándo se actualiza</h2>
         <p>Trayectoria: 30 días de vigencia. Situación judicial y preguntas: 1 día. Otras secciones: 7 días. Abrir un informe guardado no gasta consultas. Si el servidor tiene activada la actualización automática, renueva en segundo plano las secciones vencidas; no hace seguimiento de documentos nuevos.</p>
@@ -279,7 +287,7 @@ export default function App({ email, onLogout }: { email?: string; onLogout?: ()
               <span className="muted">{busy ? 'Puede tardar un minuto. Podés abrir otra persona mientras tanto.' : [pendingSections.length ? (completedSections ? 'Actualizar' : 'Investigar') + ' usa ' + queries(pendingSections.length) : '', completedSections && pendingExtra.length ? 'sumar temas usa ' + queries(pendingExtra.length) : ''].filter(Boolean).join('; ').replace(/^./, c => c.toUpperCase())}</span>
             </div>
           </section>
-          <nav className="report-tabs" aria-label="Vistas del informe"><button aria-pressed={reportTab === 'report'} onClick={() => setReportTab('report')}>Informe</button><button aria-pressed={reportTab === 'sources'} onClick={() => setReportTab('sources')}>Fuentes <span>{sources.size}</span></button><button aria-pressed={reportTab === 'questions'} onClick={() => setReportTab('questions')}>Mis preguntas</button></nav>
+          <nav className="report-tabs" aria-label="Vistas del informe"><button aria-pressed={reportTab === 'report'} onClick={() => setReportTab('report')}>Informe</button><button aria-pressed={reportTab === 'meter'} onClick={() => setReportTab('meter')}>Medidor{meter?.kind === 'measured' && <span> {meter.score}</span>}</button><button aria-pressed={reportTab === 'sources'} onClick={() => setReportTab('sources')}>Fuentes <span>{sources.size}</span></button><button aria-pressed={reportTab === 'questions'} onClick={() => setReportTab('questions')}>Mis preguntas</button></nav>
           {reportTab === 'report' && <div className="dossier-grid"><nav className="section-index" aria-label="Secciones del informe">{availableSections.map(section => <button key={section} aria-pressed={currentSection === section} onClick={() => setActiveSection(section)}><span>{SECTION_LABELS[section]}</span><small>{activeSections.includes(section) ? 'Buscando…' : freshnessLabel[person.freshness[section]]}</small></button>)}</nav>
             <section className="panel section"><h2>{SECTION_LABELS[currentSection]}</h2>
               {person.lastErrors[currentSection] && <p className="inline-error">El último intento falló ({date(person.lastErrors[currentSection]!.at)}). {person.lastErrors[currentSection]!.message}</p>}
@@ -287,6 +295,7 @@ export default function App({ email, onLogout }: { email?: string; onLogout?: ()
               <History versions={versions} total={person.historyTotals?.[currentSection]} onMore={() => void loadOlder(currentSection)} loadingMore={loadingOlder} />
               <button className="secondary refresh-section" disabled={busy} onClick={() => void research([currentSection], !!latest)}><RefreshCw size={15} aria-hidden="true" /> {latest ? 'Volver a buscar este tema' : 'Investigar este tema'} (1 consulta)</button>
             </section></div>}
+          {reportTab === 'meter' && meter && <MeterPanel meter={meter} />}
           {reportTab === 'sources' && <section className="panel source-register"><h2>Fuentes del informe</h2><p className="muted">Que una fuente aparezca acá no garantiza que respalde cada afirmación.</p>{sources.size ? <ul>{[...sources.values()].map(source => <li key={source.url}><a href={source.url} target="_blank" rel="noopener noreferrer">{source.title}</a><small>{new URL(source.url).hostname} · {source.sections.join(', ')}</small>{!source.grounded && <span className="badge unverified">Propuesta por la IA; verificar</span>}</li>)}</ul> : <p>Todavía no hay fuentes. Investigá a esta persona para reunirlas.</p>}</section>}
           {reportTab === 'questions' && <section className="panel"><h2>Mis preguntas</h2><p className="muted">Solo las ves vos y no se incluyen en el informe que descargás.</p><form className="question-form" onSubmit={e => void ask(e)}><label htmlFor="question">Pregunta sobre {person.identity.fullName}</label><textarea id="question" required minLength={3} maxLength={1000} value={question} onChange={e => setQuestion(e.target.value)} placeholder="¿Qué documento oficial respalda este dato?" /><button disabled={busy || question.trim().length < 3}><Send size={16} aria-hidden="true" /> Preguntar (1 consulta)</button></form>
             {Object.entries(person.questions).map(([key, q]) => <article className="question-entry" key={key}><h3>{q.question}</h3>{q.lastError && <p className="inline-error">{q.lastError.message}</p>}{q.versions.at(-1) && <Evidence snapshot={q.versions.at(-1)!} />}<History versions={q.versions} /><button className="secondary refresh-section" disabled={busy} onClick={() => void ask(undefined, q.question, true)}><RefreshCw size={15} aria-hidden="true" /> Volver a preguntar (1 consulta)</button></article>)}</section>}

@@ -16,7 +16,7 @@ config({ path: path.join(root, '.env.local'), quiet: true });
 config({ path: path.join(root, '.env'), quiet: true });
 const port = Number(process.env.PORT || 3001);
 const maxCalls = Number(process.env.GEMINI_MAX_CALLS_PER_HOUR || 60);
-const day = Number(process.env.GEMINI_MAX_CALLS_PER_DAY || 200), accountDay = Number(process.env.ACCOUNT_CALLS_PER_DAY || 12);
+const day = Number(process.env.GEMINI_MAX_CALLS_PER_DAY || 200), accountDay = Number(process.env.ACCOUNT_CALLS_PER_DAY || 21);
 if (![day, accountDay].every(value => Number.isInteger(value) && value > 0)) throw new Error('Topes diarios inválidos');
 if (!Number.isInteger(port) || port < 1 || port > 65535 || !Number.isInteger(maxCalls) || maxCalls < 1) throw new Error('PORT o límite horario inválido');
 if (!['postgres', 'file'].includes(process.env.STORE_DRIVER || 'postgres')) throw new Error('STORE_DRIVER inválido');

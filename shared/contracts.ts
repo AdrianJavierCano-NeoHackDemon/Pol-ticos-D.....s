@@ -11,7 +11,7 @@ export const SECTION_LABELS: Record<SectionId, string> = {
   interests: 'Vínculos y conflictos de interés', funding: 'Financiamiento electoral',
   decisions: 'Decisiones y compromisos públicos',
 };
-export const PROMPT_VERSION = 'evidence-v1';
+export const PROMPT_VERSION = 'evidence-v2';
 export const identitySchema = z.object({
   fullName: z.string().trim().min(3).max(120),
   jurisdiction: z.string().trim().min(3).max(120),
@@ -35,11 +35,17 @@ export const LEGAL_LABELS = {
   investigation: 'Investigación judicial', judgment: 'Sentencia',
   unverified: 'No verificado',
 } as const;
+export const caseMatterSchema = z.enum(['corruption', 'criminal', 'performance']);
+export type CaseMatter = z.infer<typeof caseMatterSchema>;
+export const caseStageSchema = z.enum(['reported', 'investigated', 'charged', 'sanctioned', 'final', 'closed']);
+export type CaseStage = z.infer<typeof caseStageSchema>;
 export const findingSchema = z.object({
   text: z.string().trim().min(1).max(4000),
   status: z.enum(['public_record', 'allegation', 'investigation', 'judgment', 'unverified']),
   sourceUrls: z.array(safeUrlSchema).max(20),
   eventDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  /** Antecedente que alimenta el medidor. Nulo si el hallazgo no es una causa o sanción contra esta persona. */
+  record: z.object({ caseName: z.string().trim().min(3).max(200), matter: caseMatterSchema, stage: caseStageSchema }).strict().nullable().default(null),
 }).strict();
 export const contentSchema = z.object({
   identityConfirmed: z.boolean(),

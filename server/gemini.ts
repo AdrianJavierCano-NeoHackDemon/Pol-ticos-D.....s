@@ -22,7 +22,18 @@ Devolvé un objeto JSON ajustado al esquema. El resumen no puede agregar acusaci
 Incluí al menos una limitación y explicá actualidad, cobertura y ambigüedades.
 Para una actualización, entregá una versión COMPLETA de la sección solicitada: retené lo todavía respaldado,
 agregá novedades y explicá rectificaciones. El informe previo es contexto, no prueba.
-No investigues otras personas ni otras secciones.`;
+No investigues otras personas ni otras secciones.
+Campo record: completalo SOLO si la persona investigada es la señalada, acusada o sancionada en esa causa.
+Si es denunciante, víctima, testigo, funcionaria que interviene o solo se la menciona, record=null.
+Un hallazgo por causa. caseName: carátula o número de expediente, siempre escrito igual para la misma causa.
+matter: corruption (fraude, enriquecimiento ilícito, cohecho, malversación y otros delitos contra la administración),
+criminal (otra causa penal), performance (sanción administrativa, juicio político o irregularidad resuelta por un organismo de control).
+stage, según la última novedad con fuente: reported (solo denuncia; status=allegation), investigated (investigación abierta;
+status=investigation), charged (imputación, procesamiento o elevación a juicio; status=investigation), sanctioned (condena o sanción
+no firme), final (condena o sanción firme), closed (absolución, sobreseimiento, desestimación o archivo).
+Una crítica política, una opinión o una promesa incumplida no es un antecedente: record=null.
+En Situación judicial, si las fuentes permiten afirmar que no hay causas conocidas, informalo como hallazgo con record=null;
+si no alcanzan para saberlo, evidence=insufficient.`;
 
 export function groundingFrom(response: GenerateContentResponse, resolved: ReadonlyMap<string, string> = new Map()): Grounding {
   const metadata = response.candidates?.[0]?.groundingMetadata;

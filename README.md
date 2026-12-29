@@ -1,6 +1,6 @@
 # Monitor de Integridad Pública · Mendoza
 
-Aplicación de investigación de registros públicos con React, TypeScript, Express y Gemini con Google Search. Guarda identidades desambiguadas, informes por sección, fuentes y versiones. No asigna porcentajes de integridad ni certifica metodologías de organizaciones externas.
+Aplicación de investigación de registros públicos con React, TypeScript, Express y Gemini con Google Search. Guarda identidades desambiguadas, informes por sección, fuentes y versiones. Calcula un medidor con reglas fijas y públicas sobre antecedentes con fuente; no certifica integridad ni metodologías de organizaciones externas.
 
 ## Interfaz de trabajo
 
@@ -47,7 +47,7 @@ El servidor no arranca con una configuración insegura. Para escuchar fuera del 
 
 - Con esas credenciales, toda la API exige una cuenta; solo quedan abiertos `/api/health`, `/api/access` y el ingreso. No hay contraseñas propias. Se guardan el correo y un identificador derivado del de Google. La sesión dura 30 días; vencer no borra los datos de la cuenta. Cada persona puede borrar su cuenta y sus datos desde "Cómo funciona".
 - Los informes son una caché compartida: quien registra la misma identidad ve el mismo informe. La biblioteca y las preguntas son privadas de cada cuenta.
-- Topes en 24 horas, con PostgreSQL: `ACCOUNT_CALLS_PER_DAY` por cuenta (12) y `GEMINI_MAX_CALLS_PER_DAY` entre todas (200), además del tope por hora. Investigar una persona usa 4 consultas. Borrar la cuenta y volver a entrar no reinicia el tope.
+- Topes en 24 horas, con PostgreSQL: `ACCOUNT_CALLS_PER_DAY` por cuenta (21, para comparar tres personas completas) y `GEMINI_MAX_CALLS_PER_DAY` entre todas (200), además del tope por hora. Investigar una persona usa 4 consultas; con todos los temas, 7. Borrar la cuenta y volver a entrar no reinicia el tope.
 - Lo guardado antes en una sesión anónima local no se traslada a una cuenta.
 - Con `APP_ORIGIN` en `https://`, la cookie es siempre `Secure` y se envía HSTS. El cifrado HTTPS lo aporta el alojamiento o un proxy propio.
 - `TRUST_PROXY` indica cuántos proxies hay delante (1 al publicar). Un valor mayor al real permitiría falsear la dirección del visitante y eludir los límites.
@@ -72,6 +72,16 @@ El servidor no arranca con una configuración insegura. Para escuchar fuera del 
 - Los snapshots anteriores son inmutables. Los errores se guardan aparte y no borran el último resultado válido. No hay actualizaciones periódicas ni recálculos de otras personas.
 - Cambiar `PROMPT_VERSION` o `GEMINI_MODEL` invalida vigencia, sin borrar historia. Las URLs se deduplican quitando fragmentos y parámetros de seguimiento conocidos, manteniendo otros parámetros significativos.
 
+## Medidor y comparación
+
+`shared/meter.ts` contiene la regla completa y es igual para todas las personas. El modelo solo extrae antecedentes y los clasifica por tipo y etapa; el servidor rechaza cualquier puntaje que proponga.
+
+- Parte de 100 y resta puntos fijos por causa o sanción con fuente. Una denuncia pesa menos que una investigación, y esta menos que una condena. Las denuncias sin avance tienen un máximo conjunto. Una causa cerrada sin condena no resta.
+- Cada causa cuenta una vez, por su última etapa. Si la etapa no coincide con el tipo de evidencia, no se cuenta y se avisa.
+- Sin las secciones Situación judicial y Transparencia, o sin información suficiente, no hay puntaje: la falta de datos no se muestra como falta de antecedentes.
+- El veredicto compara de 2 a 3 personas con esas reglas y exige datos de todas. Una diferencia menor a 5 puntos se informa como no relevante. No evalúa propuestas ni recomienda a quién votar.
+- Los pesos son una decisión editorial de esta aplicación, no un estándar oficial. La clasificación depende de la IA: requiere revisión humana antes de difundirse.
+
 ## Evidencia, fuentes y límites
 
 El servidor exige JSON validado con Zod. Denuncia/alegación, investigación judicial, sentencia, registro público y no verificado son categorías distintas. No se aceptan puntajes arbitrarios ni hallazgos verificables sin referencias presentes en las fuentes de búsqueda. “Evidencia insuficiente” es un estado válido; no significa integridad ni culpabilidad.
@@ -82,7 +92,7 @@ El modelo sigue siendo configurable y el valor de ejemplo conserva el del protot
 
 ## Concurrencia y consumo
 
-PostgreSQL coordina entre instancias un máximo de 2 llamadas al proveedor simultáneas, con leases de 90 segundos; cada llamada tiene timeout de 60 segundos y un intento de SDK. El presupuesto predeterminado es 60 intentos por hora para toda la aplicación y 20 por sesión, configurable el global mediante `GEMINI_MAX_CALLS_PER_HOUR`. Los fallos cuentan como intentos. No se cuentan lecturas ni aciertos de caché.
+PostgreSQL coordina entre instancias un máximo de 2 llamadas al proveedor simultáneas, con leases de 90 segundos; cada llamada tiene timeout de 60 segundos y un intento de SDK. El presupuesto predeterminado es 60 intentos por hora para toda la aplicación y 21 por sesión, configurable el global mediante `GEMINI_MAX_CALLS_PER_HOUR`. Los fallos cuentan como intentos. No se cuentan lecturas ni aciertos de caché.
 
 Hay un límite HTTP adicional por visitante: 30 escrituras y 300 lecturas por minuto y 20 ingresos cada 15 minutos, JSON de hasta 16 KB y entradas de longitud acotada. Se cuenta en memoria, por proceso: es un freno contra abuso, no una defensa contra un ataque distribuido.
 

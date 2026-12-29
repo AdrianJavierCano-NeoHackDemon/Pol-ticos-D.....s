@@ -16,7 +16,7 @@ export function validResult(): ProviderResult {
     content: { identityConfirmed: true, summary: 'DATOS DE PRUEBA · Persona ficticia. Registro público de ejemplo para verificar la interfaz.',
       evidence: 'partial', findings: [
         { text: 'Ejerció un cargo público ficticio durante el período indicado. Este dato no corresponde a una persona real.',
-          status: 'public_record', sourceUrls: [source.url], eventDate: '2026-01-01' },
+          status: 'public_record', sourceUrls: [source.url], eventDate: '2026-01-01', record: null },
       ], limitations: ['Datos sintéticos: no constituyen una investigación real ni una evaluación de integridad.'], sources: [{ ...source }] },
     grounding: { queries: ['consulta ficticia de prueba'], sources: [{ ...source }],
       supports: [{ text: 'Registro público de ejemplo', startIndex: 0, endIndex: 26, sourceUrls: [source.url] }],

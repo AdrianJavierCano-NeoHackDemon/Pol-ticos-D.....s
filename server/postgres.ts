@@ -202,7 +202,7 @@ export class PostgresStore implements Store {
           count(*) FILTER(WHERE started_at >= now()-interval '1 hour' AND owner_id=$1)::int AS personal_hour FROM provider_calls`, [owner])).rows[0];
         if (budget.personal_day >= (limits.accountDay ?? Infinity) && owner !== SYSTEM_OWNER)
           throw Object.assign(new Error('Tope diario de la cuenta alcanzado'), { code: 'ACCOUNT_DAILY_BUDGET' });
-        if (budget.day >= (limits.day ?? Infinity) || budget.hour >= limits.hour || budget.personal_hour >= Math.min(20, limits.hour))
+        if (budget.day >= (limits.day ?? Infinity) || budget.hour >= limits.hour || budget.personal_hour >= Math.min(21, limits.hour))
           throw Object.assign(new Error('Límite horario de consumo alcanzado'), { code: 'GEMINI_LOCAL_BUDGET' });
         const count = (await client.query('SELECT count(*)::int AS count FROM provider_leases')).rows[0].count;
         if (count < 2) {
