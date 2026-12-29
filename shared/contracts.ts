@@ -26,8 +26,19 @@ export const identitySchema = z.object({
 export type Identity = z.infer<typeof identitySchema>;
 export const normalize = (value: string) => value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/\s+/g, ' ');
 
-/** Mismo nombre sin importar tildes, signos ni orden: cambiar el cargo o invertir el apellido no esquiva un retiro. */
-export const nameKey = (fullName: string) => normalize(fullName).replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(' ').sort().join(' ');
+/** Palabras del nombre, sin importar tildes, signos, orden, repeticiones ni caracteres invisibles. */
+export const nameKey = (fullName: string) => [...new Set(normalize(fullName).replace(/[\p{M}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '')
+  .replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(' '))].sort().join(' ');
+/** Retiros que alcanzan a un nombre: los que tienen todas sus palabras en él. Uno de una sola palabra exige el nombre exacto. */
+export const matchingWithdrawals = (fullName: string, keys: Iterable<string>) => {
+  const own = nameKey(fullName), words = new Set(own.split(' '));
+  return [...keys].filter(key => key === own || (key.includes(' ') && key.split(' ').every(word => words.has(word))));
+};
+/** Solo para altas: las letras de otro alfabeto que imitan a las latinas harían pasar un nombre por otro. */
+export const newIdentitySchema = identitySchema.refine(({ fullName }) => {
+  const letters = fullName.normalize('NFKD').match(/\p{L}/gu) ?? [], latin = letters.filter(letter => /\p{Script=Latin}/u.test(letter));
+  return !latin.length || latin.length === letters.length;
+}, 'El nombre mezcla alfabetos');
 
 export const safeUrlSchema = z.string().max(2048).refine(value => {
   try { const u = new URL(value); return ['http:', 'https:'].includes(u.protocol) && !u.username && !u.password; }

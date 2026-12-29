@@ -1,7 +1,7 @@
 import express, { type ErrorRequestHandler } from 'express';
 import path from 'node:path';
 import { z, ZodError } from 'zod';
-import { identitySchema, researchSchema, questionSchema, sectionIdSchema, versionsQuerySchema } from '../shared/contracts.js';
+import { newIdentitySchema, researchSchema, questionSchema, sectionIdSchema, versionsQuerySchema } from '../shared/contracts.js';
 import { ResearchService, publicError } from './research.js';
 import { newElectionSchema, newPollSchema, voteSchema } from '../shared/polls.js';
 import { PollError, PollService } from './polls.js';
@@ -113,7 +113,7 @@ export function createApp(service: ResearchService, options: AppOptions = {}) {
   })().then(allowed => { if (allowed) next(); }, next); });
   app.param('id', (_req, res, next, id) => { if (/^[a-f0-9-]{36,64}$/.test(id)) next(); else res.status(404).json({ error: 'No encontrado' }); });
   app.get('/api/people', route(async (_req, res) => res.json(await service.list(res.locals.owner))));
-  app.post('/api/people', route(async (req, res) => res.json(await service.create(identitySchema.parse(req.body), res.locals.owner))));
+  app.post('/api/people', route(async (req, res) => res.json(await service.create(newIdentitySchema.parse(req.body), res.locals.owner))));
   app.get('/api/people/:id', route(async (req, res) => res.json(await service.view(String(req.params.id), res.locals.owner))));
   app.get('/api/people/:id/sections/:section/versions', route(async (req, res) => {
     const query = versionsQuerySchema.parse(req.query), section = sectionIdSchema.parse(req.params.section);

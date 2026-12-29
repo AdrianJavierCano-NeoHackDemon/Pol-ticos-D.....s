@@ -10,7 +10,7 @@ import { PostgresStore } from '../server/postgres.js';
 import { ResearchService } from '../server/research.js';
 import { FileStore } from '../server/store.js';
 import type { Store } from '../server/storage.js';
-import { nameKey } from '../shared/contracts.js';
+import { matchingWithdrawals, nameKey, newIdentitySchema } from '../shared/contracts.js';
 import { embeddedDatabase, FakeProvider, identity, otherIdentity } from './helpers.js';
 
 const SECRET = 'DATOS DE PRUEBA';
@@ -22,7 +22,7 @@ async function scenario(store: Store) {
   provider.delay = 300; const running = service.research(p.id, ['assets'], false, user); await new Promise(r => setTimeout(r, 100));
   assert((await service.setWithdrawn(p.id, true, admin)).withdrawnAt); assert(!JSON.stringify((await running).person).includes(SECRET)); provider.delay = 0;
   const calls = provider.calls.length, blocked = { code: 'REPORT_WITHDRAWN' };
-  const alias = await service.create({ ...otherIdentity, fullName: 'EJEMPLO, Lucia' }, user), other = await service.create({ ...identity, fullName: 'Lucía Ejemplar' }, user);
+  const alias = await service.create({ ...otherIdentity, fullName: 'Dra. EJEMPLO, Lu\u200bcia M.' }, user), other = await service.create({ ...identity, fullName: 'Lucía Ejemplar' }, user);
   for (const id of [p.id, alias.id]) {
     const view = await service.view(id, user); assert(view.withdrawnAt); assert(!JSON.stringify(view).includes(SECRET)); assert.deepEqual([view.sections, view.questions], [{}, {}]);
     assert.deepEqual(await service.versions(id, 'legal', user), { versions: [], hasMore: false });
@@ -32,7 +32,7 @@ async function scenario(store: Store) {
   now += 40 * 86400000;
   if (store.jobs) {
     const worker = new BackgroundWorker(service, { refresh: true }); assert.equal(await worker.enqueueStale(), 0);
-    await store.jobs.enqueue([{ personId: p.id, section: 'legal' }], new Date(now).toISOString()); assert.equal((await worker.runDue()).done, 1); assert.equal(provider.calls.length, calls);
+    await store.jobs.enqueue([{ personId: alias.id, section: 'legal' }], new Date(now).toISOString()); assert.equal((await worker.runDue()).done, 1); assert.equal(provider.calls.length, calls);
   }
   // Reponer desde cualquiera de las dos fichas devuelve todo.
   await service.setWithdrawn(alias.id, false, user); const back = await service.view(p.id, user);
@@ -47,6 +47,12 @@ test('retiro en PostgreSQL: también frena la actualización automática', { tim
 });
 test('retiro: compara el nombre sin tildes, signos ni orden', () => {
   assert.equal(nameKey('Pérez, Juan  A.'), nameKey('juan a perez')); assert.notEqual(nameKey('Juan Pérez'), nameKey('Juana Pérez'));
+  const hits = (name: string, ...withdrawn: string[]) => matchingWithdrawals(name, withdrawn.map(nameKey)).length;
+  for (const name of ['Dra. Lucía Ejemplo', 'Lucía Ejemplo concejala', 'Lucía M. Ejemplo', 'Lucía Lucía Ejemplo', 'Lu\u200bcía Ejemplo', 'Luc\u00adía Ejemplo', 'Lu\u20ddcía Ejemplo', 'Ｌucía Ejemplo']) assert.equal(hits(name, 'Lucía Ejemplo'), 1, name);
+  for (const name of ['Lucía', 'Lucía Ejemplar', 'Luciana Ejemplo']) assert.equal(hits(name, 'Lucía Ejemplo'), 0, name);
+  assert.equal(hits('Lucía Ejemplo', 'Lucía'), 0); assert.equal(hits('LUCIA', 'Lucía'), 1); assert.equal(hits('Ana María Paz', 'Ana Paz', 'María Paz', 'Ana Sol'), 2);
+  const valid = (fullName: string) => newIdentitySchema.safeParse({ ...identity, fullName }).success;
+  for (const name of ['Lu\u0441ía Ejemplo', 'Lucía Ejempl\u03bf']) assert.equal(valid(name), false); for (const name of ["Íñigo D'Ángelo Güemes-Ñu", 'M.ª José Łuk 2.º', 'Иван Петров']) assert.equal(valid(name), true, name);
 });
 test('retiro: solo administración, y el resto recibe un aviso claro', async t => {
   const store = await files(t), service = new ResearchService(store, new FakeProvider()), google = new GoogleLogin({ clientId: 'x', clientSecret: 'y', origin: 'https://monitor.example' });
@@ -55,6 +61,7 @@ test('retiro: solo administración, y el resto recibe un aviso claro', async t =
   const url = 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/api', json = { 'Content-Type': 'application/json', 'X-Requested-With': 'integrity-monitor' };
   const enter = async (email: string) => { const owner = randomUUID(); return { ...json, Cookie: 'integrity_session=' + await store.openAccount({ owner, email }, 1) }; };
   const user = await enter('lucia@example.org'), admin = await enter('Admin@example.org'), post = (route: string, headers: Record<string, string>, body: unknown = {}) => fetch(url + route, { method: 'POST', headers, body: JSON.stringify(body) });
+  assert.equal((await post('/people', user, { ...identity, fullName: 'Lu\u0441ía Ejemplo' })).status, 400);
   const { id } = await (await post('/people', user, identity)).json(); await post('/people', admin, identity);
   for (const action of ['withdraw', 'restore']) { assert.equal((await post(`/people/${id}/${action}`, user)).status, 403); assert.equal((await post(`/people/${id}/${action}`, json)).status, 401); }
   assert.equal((await store.withdrawals()).size, 0);

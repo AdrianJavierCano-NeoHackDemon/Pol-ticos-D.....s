@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  SECTION_IDS, PROMPT_VERSION, HISTORY_PAGE, cleanText, nameKey, normalize, type SectionId, type Identity, type Person,
+  SECTION_IDS, PROMPT_VERSION, HISTORY_PAGE, cleanText, matchingWithdrawals, nameKey, normalize, type SectionId, type Identity, type Person,
   type PersonView, type Snapshot, type ProviderResult, type Freshness, type ResearchResult, type VersionsPage,
 } from '../shared/contracts.js';
 import { blackout } from '../shared/polls.js';
@@ -30,14 +30,18 @@ export class ResearchService {
       Date.parse(snapshot.expiresAt) > this.now() ? 'fresh' : 'stale';
   }
   async pollBlackout() { return blackout(await this.store.polls.elections(), this.now()); }
-  private async withdrawnAt(identity: Identity) { return (await this.store.withdrawals()).get(nameKey(identity.fullName)); }
+  private async withdrawnAt(identity: Identity): Promise<string | undefined> {
+    const all = await this.store.withdrawals();
+    return matchingWithdrawals(identity.fullName, all.keys()).map(key => all.get(key)!).sort()[0];
+  }
   private assertAvailable(person: PersonView) {
     if (person.withdrawnAt) throw Object.assign(new Error('Informe retirado'), { status: 409, code: 'REPORT_WITHDRAWN' });
   }
   /** Retira o repone el informe de una persona para todas las cuentas. No borra nada: reponerlo lo vuelve a mostrar. */
   async setWithdrawn(id: string, withdrawn: boolean, owner = 'local') {
-    const key = nameKey((await this.view(id, owner)).identity.fullName);
-    await (withdrawn ? this.store.withdraw(key, new Date(this.now()).toISOString()) : this.store.restore(key));
+    const { fullName } = (await this.view(id, owner)).identity;
+    if (withdrawn) await this.store.withdraw(nameKey(fullName), new Date(this.now()).toISOString());
+    else for (const key of matchingWithdrawals(fullName, (await this.store.withdrawals()).keys())) await this.store.restore(key);
     return this.view(id, owner);
   }
   /** `skipSaved` es para el proceso interno de actualización, que opera sobre la caché pública sin sesión. */

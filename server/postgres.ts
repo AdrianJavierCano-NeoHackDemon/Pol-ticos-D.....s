@@ -3,7 +3,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { PROJECT_ROOT } from './paths.js';
-import { identitySchema, nameKey, SECTION_IDS, type Identity, type Person, type SectionId, type Snapshot, type VersionsPage } from '../shared/contracts.js';
+import { identitySchema, matchingWithdrawals, SECTION_IDS, type Identity, type Person, type SectionId, type Snapshot, type VersionsPage } from '../shared/contracts.js';
 import { BATCH } from '../shared/polls.js';
 import { identityId } from './store.js';
 import { SYSTEM_OWNER } from './storage.js';
@@ -282,8 +282,8 @@ export class PostgresStore implements Store {
   readonly jobs: JobStore = {
     staleSections: async (query: StaleQuery) => {
       // El nombre se compara en la aplicación, con la misma regla que al leer. Solo hace falta si hay retiros.
-      const hidden = new Set(query.withdrawn), skipped = !hidden.size ? [] :
-        (await this.pool.query("SELECT id, identity->>'fullName' AS name FROM people")).rows.filter(row => hidden.has(nameKey(row.name))).map(row => row.id as string);
+      const hidden = query.withdrawn ?? [], skipped = !hidden.length ? [] :
+        (await this.pool.query("SELECT id, identity->>'fullName' AS name FROM people")).rows.filter(row => matchingWithdrawals(row.name, hidden).length).map(row => row.id as string);
       return (await this.pool.query(`
       SELECT latest.person_id, latest.section FROM (
         SELECT DISTINCT ON (person_id, section) person_id, section, snapshot

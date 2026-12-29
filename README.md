@@ -95,7 +95,9 @@ Hay dos clases, siempre separadas del medidor y del veredicto.
 
 Quien administra puede retirar un informe desde la ficha de la persona. Se oculta para todas las cuentas, con su historial y las respuestas a preguntas privadas, y no se puede regenerar a mano ni en segundo plano. No borra los datos: reponerlo los vuelve a mostrar.
 
-El retiro se aplica por nombre completo, sin importar tildes, signos ni orden de las palabras. Así alcanza a la misma persona cargada con otro cargo, pero también a un homónimo, y no reconoce apodos ni nombres incompletos. No revisa menciones dentro del informe de otra persona ni copias descargadas.
+El retiro alcanza a todo nombre que contenga todas las palabras del nombre retirado, sin importar tildes, signos, orden ni palabras de más, como un título, un cargo o un segundo nombre. Si el nombre retirado tiene una sola palabra, exige coincidencia exacta. Por eso también puede ocultar a un homónimo o a alguien con un nombre más largo. Reponer desde cualquiera de esas fichas quita el retiro para todas.
+
+No reconoce apodos, nombres incompletos o mal escritos, ni a la persona nombrada en el campo del cargo, en una pregunta o en el informe de otra. Tampoco alcanza a las copias descargadas. Al cargar una persona se rechazan los nombres que mezclan el alfabeto latino con otro.
 
 ## Evidencia, fuentes y límites
 

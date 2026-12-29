@@ -172,8 +172,8 @@ export default function App({ email, admin, onLogout }: { email?: string; admin?
   }
   async function withdraw(withdrawn: boolean) {
     if (!person || busy) return;
-    if (!window.confirm(withdrawn ? '¿Retirar el informe de "' + person.identity.fullName + '"? Dejan de verlo todas las cuentas y no se puede volver a generar. Alcanza a cualquier persona cargada con ese mismo nombre, aunque sea otra. Podés reponerlo después.'
-      : '¿Reponer el informe de "' + person.identity.fullName + '"? Vuelve a verse y a poder actualizarse para todas las cuentas.')) return;
+    if (!window.confirm(withdrawn ? '¿Retirar el informe de "' + person.identity.fullName + '"? Dejan de verlo todas las cuentas y no se puede volver a generar. Alcanza a todo nombre que contenga esas mismas palabras, aunque sea de otra persona. Podés reponerlo después.'
+      : '¿Reponer el informe de "' + person.identity.fullName + '"? Vuelve a verse y a poder actualizarse para todas las cuentas, junto con los demás nombres que ocultaba el mismo retiro.')) return;
     const token = gate.current.issue('load'); setError(''); setNotice('');
     try { const p = await setWithdrawn(person.id, withdrawn); if (gate.current.accept(token, p)) { setPerson(p); setReportTab('report'); setNotice(withdrawn ? 'Informe retirado.' : 'Informe repuesto.'); } }
     catch (e) { if (gate.current.current(token)) setError((e as Error).message); }
